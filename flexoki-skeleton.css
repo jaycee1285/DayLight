@@ -85,6 +85,12 @@
   --theme-selection-bg:    206 205 195;                  /* #CECDC3 */
   --theme-selection-fg:    16  15  15;                   /* #100F0F */
 
+  --color-on-primary:      255 255 255;
+  --color-overlay:         0 0 0;
+  --color-shadow:          0 0 0;
+  --color-hover-bg:        var(--color-surface-200);
+  --color-hover-bg-strong: var(--color-surface-300);
+
   /* handy if you want borders to match your kitty border colors */
   --theme-border-active:   209  77  65;                  /* #D14D41 */
   --theme-border-inactive: 206 205 195;                  /* #CECDC3 */
@@ -167,4 +173,10 @@
 
   --theme-selection-bg:    64  62  60;                    /* #403E3C */
   --theme-selection-fg:    255 252 240;                   /* #FFFCF0 */
+
+  --color-on-primary:      255 255 255;
+  --color-overlay:         0 0 0;
+  --color-shadow:          0 0 0;
+  --color-hover-bg:        var(--color-surface-700);
+  --color-hover-bg-strong: var(--color-surface-600);
 }

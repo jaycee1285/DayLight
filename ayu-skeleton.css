@@ -63,6 +63,12 @@
   --body-text-color:       91 102 115;                     /* foreground #5b6673 */
   --theme-selection-bg:    240 237 228;                    /* selection_background #f0ede4 */
   --theme-selection-fg:    250 250 250;                    /* selection_foreground #fafafa */
+
+  --color-on-primary:      255 255 255;
+  --color-overlay:         0 0 0;
+  --color-shadow:          0 0 0;
+  --color-hover-bg:        var(--color-surface-200);
+  --color-hover-bg-strong: var(--color-surface-300);
 }
 
 [data-theme="ayu-dark"] {
@@ -128,4 +134,10 @@
   --body-text-color:       217 215 206;                    /* foreground #d9d7ce */
   --theme-selection-bg:    52  63  76;                     /* selection_background #343f4c */
   --theme-selection-fg:    33  39  51;                     /* selection_foreground #212733 */
+
+  --color-on-primary:      255 255 255;
+  --color-overlay:         0 0 0;
+  --color-shadow:          0 0 0;
+  --color-hover-bg:        var(--color-surface-700);
+  --color-hover-bg-strong: var(--color-surface-600);
 }
