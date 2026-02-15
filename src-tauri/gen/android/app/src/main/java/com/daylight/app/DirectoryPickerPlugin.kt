@@ -1,4 +1,4 @@
-package com.spredux.app
+package com.daylight.app
 
 import android.content.Intent
 import android.net.Uri

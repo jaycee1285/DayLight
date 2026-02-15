@@ -1,4 +1,4 @@
-package com.spredux.app
+package com.daylight.app
 
 import android.annotation.SuppressLint
 import android.os.Bundle
