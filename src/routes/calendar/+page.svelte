@@ -2,8 +2,6 @@
 	import ViewTaskRow from '$lib/components/ViewTaskRow.svelte';
 	import WeeklyTimeGrid from '$lib/components/WeeklyTimeGrid.svelte';
 	import PlannerSidebar from '$lib/components/PlannerSidebar.svelte';
-	import DailyScheduleView from '$lib/components/DailyScheduleView.svelte';
-	import { onMount } from 'svelte';
 	import {
 		markdownStore,
 		initializeMarkdownStore,
@@ -134,16 +132,6 @@
 		initialized = true;
 		setSelectedDate(getTodayDate());
 		initializeMarkdownStore();
-	});
-
-	let isDesktop = $state(true);
-
-	onMount(() => {
-		const mq = window.matchMedia('(min-width: 768px)');
-		isDesktop = mq.matches;
-		function onResize() { isDesktop = mq.matches; }
-		mq.addEventListener('change', onResize);
-		return () => mq.removeEventListener('change', onResize);
 	});
 </script>
 
@@ -313,18 +301,13 @@
 		</header>
 
 		{#if viewMode === 'planner'}
-			{#if isDesktop}
-				<div class="planner-layout">
-					<WeeklyTimeGrid {weekDays} viewTasks={allViewTasks} />
-					<PlannerSidebar {weekDays} viewTasks={allViewTasks} />
-				</div>
-			{:else}
-				<DailyScheduleView
-					selectedDate={markdownStore.selectedDate}
-					viewTasks={allViewTasks}
-					{weekDays}
-				/>
-			{/if}
+			<div class="planner-desktop-layout">
+				<WeeklyTimeGrid {weekDays} viewTasks={allViewTasks} />
+				<PlannerSidebar {weekDays} viewTasks={allViewTasks} />
+			</div>
+			<div class="planner-mobile-layout">
+				<WeeklyTimeGrid {weekDays} viewTasks={allViewTasks} mobile />
+			</div>
 		{:else}
 		<!-- Tasks section for selected date -->
 		<section>
@@ -541,10 +524,43 @@
 		flex-shrink: 0;
 	}
 
-	.planner-layout {
+	.planner-desktop-layout {
 		display: flex;
 		flex: 1;
 		min-height: 0;
 		overflow: hidden;
+	}
+
+	.planner-mobile-layout {
+		display: none;
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+	}
+
+	@media (max-width: 767px) {
+		.planner-desktop-layout {
+			display: none;
+		}
+
+		.planner-mobile-layout {
+			display: block;
+		}
+	}
+
+	:global([data-layout-override='mobile']) .planner-desktop-layout {
+		display: none;
+	}
+
+	:global([data-layout-override='mobile']) .planner-mobile-layout {
+		display: block;
+	}
+
+	:global([data-layout-override='desktop']) .planner-desktop-layout {
+		display: flex;
+	}
+
+	:global([data-layout-override='desktop']) .planner-mobile-layout {
+		display: none;
 	}
 </style>

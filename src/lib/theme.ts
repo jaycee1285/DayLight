@@ -12,6 +12,8 @@
  * generate-skeleton-themes.ts writes into each src/themes/*-skeleton.css.
  */
 
+import { BASE16_THEME, injectBase16Css, isBase16Preference, readBase16Cache } from './base16-theme';
+
 export type ThemeMode = 'light' | 'dark';
 
 export interface ThemeEntry {
@@ -27,6 +29,7 @@ export const THEMES: readonly ThemeEntry[] = [
 	{ value: 'ayu-light', label: 'Ayu Light', mode: 'light' },
 	{ value: 'ayu-dark', label: 'Ayu Dark', mode: 'dark' },
 	{ value: 'catppuccin-latte', label: 'Catppuccin Latte', mode: 'light' },
+	{ value: 'catppuccin-macchiato', label: 'Catppuccin Macchiato', mode: 'dark' },
 	{ value: 'dawnfox', label: 'Dawnfox', mode: 'light' },
 	{ value: 'everforest-dark-hard', label: 'Everforest Dark', mode: 'dark' },
 	{ value: 'everforest-light-hard', label: 'Everforest Light', mode: 'light' },
@@ -56,6 +59,7 @@ export const DARK_THEMES: readonly string[] = THEMES.filter((t) => t.mode === 'd
 
 /** True for a concrete theme name. 'system'/'gtk' are preferences, not themes. */
 export function isDarkTheme(theme: string): boolean {
+	if (theme === BASE16_THEME) return readBase16Cache()?.mode === 'dark';
 	return THEME_BY_VALUE.get(theme)?.mode === 'dark';
 }
 
@@ -85,6 +89,16 @@ export function resolveThemePreference(preference: string | null | undefined): s
 			// localStorage unavailable; assume light.
 		}
 		return gtkDark ? DEFAULT_DARK_THEME : DEFAULT_LIGHT_THEME;
+	}
+	if (isBase16Preference(preference)) {
+		// 'b16:<file>' — a YAML theme from the synced themes folder, converted at
+		// pick time and cached. Cache missing/mismatched → light default.
+		const cache = readBase16Cache();
+		if (cache?.pref === preference) {
+			injectBase16Css(cache.css);
+			return BASE16_THEME;
+		}
+		return DEFAULT_LIGHT_THEME;
 	}
 	return normalizeTheme(preference);
 }

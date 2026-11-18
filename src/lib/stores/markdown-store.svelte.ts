@@ -160,10 +160,27 @@ export async function initializeMarkdownStore(): Promise<void> {
 
 		await new Promise(resolve => setTimeout(resolve, 0));
 
-		// Parse Wrapped group (largest, lowest priority)
+		// Parse hot Wrapped (recently used repertoire) before the cold tail, so
+		// re-adding a recently used title finds the existing file instead of forking.
 		files = await parseAndMergeGroup(result.wrapped, files, errors);
 		taskFiles = new Map(files);
+
+		if (result.wrapped_cold?.length) {
+			await new Promise(resolve => setTimeout(resolve, 0));
+			files = await parseAndMergeGroup(result.wrapped_cold, files, errors);
+			taskFiles = new Map(files);
+		}
 		loadErrors = errors;
+
+		if (result.index) {
+			const ix = result.index;
+			console.info(
+				`[task-index] ${ix.total} files: ${ix.cached} cached, ${ix.reparsed} reparsed, ` +
+					`${ix.hot} hot, written=${ix.written}`,
+				ix.buckets,
+				ix.error ?? ''
+			);
+		}
 
 		// Process recurring instances
 		await processAndSaveRecurring();
@@ -180,12 +197,12 @@ export async function initializeMarkdownStore(): Promise<void> {
 /**
  * Process recurring instances and save updated tasks to disk.
  */
-async function processAndSaveRecurring(): Promise<void> {
+async function processAndSaveRecurring(today: string = getTodayDate()): Promise<void> {
 	const frontmatterMap = new Map<string, TaskFrontmatter>();
 	for (const [filename, { frontmatter }] of taskFiles) {
 		frontmatterMap.set(filename, frontmatter);
 	}
-	const processResult = processRecurringInstances(frontmatterMap);
+	const processResult = processRecurringInstances(frontmatterMap, undefined, today);
 
 	if (processResult.updated > 0) {
 		for (const filename of processResult.updatedFiles) {
@@ -194,7 +211,18 @@ async function processAndSaveRecurring(): Promise<void> {
 				await saveTaskFile(filename, file.frontmatter, file.body);
 			}
 		}
+		taskFiles = new Map(taskFiles);
 	}
+}
+
+/**
+ * Materialize today's recurring work, persist reconciled files, and publish
+ * the updated task map so route-derived views refresh.
+ */
+export async function refreshRecurringInstances(
+	today: string = getTodayDate()
+): Promise<void> {
+	await processAndSaveRecurring(today);
 }
 
 /**
@@ -260,11 +288,16 @@ export async function addTask(
 
 	if (existing && !existing.frontmatter.recurrence) {
 		const status = options.status || 'open';
-		// Task exists and is non-recurring - reschedule it (reactivate)
-		const updates: Partial<TaskFrontmatter> = {
-			scheduled: status === 'float' ? null : options.scheduled || null,
-			status
-		};
+		// Task exists and is non-recurring - reschedule it (reactivate).
+		// Updates only add: a date entered earlier is never erased by a re-add that
+		// doesn't carry one (e.g. re-floating). Float keeps entered data (2026-11-15).
+		const updates: Partial<TaskFrontmatter> = { status };
+		if (options.scheduled) {
+			updates.scheduled = options.scheduled;
+		}
+		if (options.due) {
+			updates.due = options.due;
+		}
 
 		// Optionally merge in new tags/projects if provided
 		if (options.tags && options.tags.length > 0) {
@@ -292,7 +325,7 @@ export async function addTask(
 	const frontmatter: TaskFrontmatter = {
 		status: options.status || 'open',
 		priority: options.priority || 'none',
-		scheduled: options.status === 'float' ? null : options.scheduled || null,
+		scheduled: options.scheduled || null,
 		due: options.due || null,
 		startTime: options.startTime || null,
 		plannedDuration: options.plannedDuration || null,
@@ -728,16 +761,22 @@ export async function logHabitEntry(
 
 	const isCurrentlyComplete = fm.complete_instances.includes(date);
 	let updatedCompleteInstances = fm.complete_instances;
+	let updatedActiveInstances = fm.active_instances;
 
 	if (shouldBeComplete && !isCurrentlyComplete) {
 		updatedCompleteInstances = [...fm.complete_instances, date];
+		updatedActiveInstances = fm.active_instances.filter((activeDate) => activeDate !== date);
 	} else if (!shouldBeComplete && isCurrentlyComplete) {
 		updatedCompleteInstances = fm.complete_instances.filter(d => d !== date);
+		updatedActiveInstances = fm.active_instances.includes(date)
+			? fm.active_instances
+			: [...fm.active_instances, date].sort();
 	}
 
 	await updateTask(filename, {
 		habit_entries: updatedEntries,
-		complete_instances: updatedCompleteInstances
+		complete_instances: updatedCompleteInstances,
+		active_instances: updatedActiveInstances
 	});
 }
 

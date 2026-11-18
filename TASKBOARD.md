@@ -708,6 +708,40 @@ Do not cross-port the auto-grow approach to ferrinode or vice versa.
 
 ---
 
+## Phase 21: Date-Level Planner Cleanup (Complete — 2026-06-25)
+
+Cleaned up the `/calendar` planner so it matches the actual DayLight planning
+model: tasks are planned to dates, not time blocks. John reviewed the resulting
+behavior across the working loop and signed off on everything completed in this
+phase as of 2026-06-25 17:39 EDT.
+
+| ID    | Ticket               | Status | Notes                |
+|------:|----------------------|--------|----------------------|
+| T21.1 | Float-only planner source | Done | `getUnplannedTasksForDates` now returns only `frontmatter.status === 'float'`. Removed the older "scheduled but no time block" matching logic. |
+| --- | --- | --- | --- |
+| T21.2 | Date-level scheduling mutation | Done | Dropping or choosing a float sets `status: open`, sets `scheduled` to the chosen day, and clears `startTime` / `plannedDuration`. This matches the task frontmatter examples and avoids reviving time-block semantics. |
+| --- | --- | --- | --- |
+| T21.3 | Weekly planner render shape | Done | `WeeklyTimeGrid.svelte` no longer renders hour rows, snap previews, collisions, resize handles, or `TimeBlock` components. It renders day columns with filename-derived task chips, matching the month/week preview model. |
+| --- | --- | --- | --- |
+| T21.4 | Mobile planner surface | Done | Mobile planner uses the same date-level component, starts with all days collapsed, and exposes `Days | Floats` tabs. The desktop right sidebar is suppressed in forced-mobile and small viewport modes. |
+| --- | --- | --- | --- |
+| T21.5 | Layout override reliability | Done | Planner no longer depends on a fragile Svelte state branch for desktop/mobile. Both desktop and mobile planner shells render, and CSS gates them using viewport plus `data-layout-override`, matching the app shell/settings contract. Verified through CDP on `localhost:43181`. |
+| --- | --- | --- | --- |
+| T21.6 | Themed float picker | Done | Replaced the native `<select>` and unstyled text buttons with an app-themed floating panel/menu using lucide icons and existing mutable theme variables (`--body-text-color`, `--color-surface-*`, `--color-hover-bg`, `--color-shadow`). No system Chromium picker remains in the mobile planner path. |
+| --- | --- | --- | --- |
+| T21.7 | Planner copy cleanup | Done | Sidebar copy now says `Float tasks` / `No float tasks`, removing stale time-block language. |
+
+**Verification**:
+- Focused selector test passes: `bun test src/lib/services/ViewService.test.ts -t getUnplannedTasksForDates`.
+- CDP check on `localhost:43181` confirmed forced mobile shows tabs, hides sidebar, and shows the mobile planner shell.
+- CDP check confirmed the mobile float picker has no native `select` and renders a themed popover/menu.
+
+**Human sign-off**:
+- John signed off on the phase state after the mobile/desktop planner routing and themed picker corrections.
+- Sign-off covers the work completed in this phase as of this note; future planner polish should be tracked as a new ticket or phase.
+
+---
+
 ## v2 Backlog
 
 | ID   | Ticket               | Status  | Owner | Notes                |

@@ -209,7 +209,9 @@ function cleanFrontmatterForSerialization(fm: TaskFrontmatter): Record<string, u
 	if (fm.habit_goal) result.habit_goal = fm.habit_goal;
 	if (fm.habit_unit) result.habit_unit = fm.habit_unit;
 	if (fm.habit_target_days) result.habit_target_days = fm.habit_target_days;
-	if (Object.keys(fm.habit_entries).length > 0) result.habit_entries = fm.habit_entries;
+	if (fm.habit_entries && Object.keys(fm.habit_entries).length > 0) {
+		result.habit_entries = fm.habit_entries;
+	}
 
 	// Series relationship
 	if (fm.seriesId) result.seriesId = fm.seriesId;

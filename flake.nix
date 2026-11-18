@@ -24,7 +24,6 @@
         pkgs = import nixpkgs { inherit system overlays; };
         libs = config.lib.runtimeLibs pkgs;
 
-        androidSdkPath = "$HOME/.local/share/android-sdk";
         ndkVersion = "27.2.12479018";
 
         rustToolchain = pkgs.rust-bin.stable.latest.default.override {
@@ -108,6 +107,9 @@
               --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath runtimeLibs}" \
               --set GIO_MODULE_DIR "${pkgs.glib-networking}/lib/gio/modules" \
               --set WEBKIT_DISABLE_COMPOSITING_MODE "1" \
+              --set __EGL_VENDOR_LIBRARY_FILENAMES "${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json" \
+              --set LIBGL_DRIVERS_PATH "${pkgs.mesa}/lib/dri" \
+              --set GBM_BACKENDS_PATH "${pkgs.mesa}/lib/gbm" \
               --prefix XDG_DATA_DIRS : "${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}"
           '';
         };
@@ -135,20 +137,22 @@
             export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath runtimeLibs}:$LD_LIBRARY_PATH"
             export GIO_MODULE_DIR="${pkgs.glib-networking}/lib/gio/modules"
             export WEBKIT_DISABLE_COMPOSITING_MODE=1
+            # Use the flake's Mesa for EGL/GBM, not /run/opengl-driver: a system Mesa that
+            # differs from the locked nixpkgs aborts WebKit with EGL_BAD_PARAMETER.
+            export __EGL_VENDOR_LIBRARY_FILENAMES="${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json"
+            export LIBGL_DRIVERS_PATH="${pkgs.mesa}/lib/dri"
+            export GBM_BACKENDS_PATH="${pkgs.mesa}/lib/gbm"
             export XDG_DATA_DIRS="${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:$XDG_DATA_DIRS"
             export PATH="$HOME/.cargo/bin:$PATH"
             export JAVA_HOME="${pkgs.jdk17}"
 
-            if [ -d "${androidSdkPath}" ]; then
-              export ANDROID_HOME="${androidSdkPath}"
-              export ANDROID_SDK_ROOT="${androidSdkPath}"
-              export NDK_HOME="${androidSdkPath}/ndk/${ndkVersion}"
-              export PATH="${androidSdkPath}/platform-tools:${androidSdkPath}/cmdline-tools/latest/bin:$PATH"
-              export LD_LIBRARY_PATH="${androidSdkPath}/ndk/${ndkVersion}/toolchains/llvm/prebuilt/linux-x86_64/lib64:$LD_LIBRARY_PATH"
-              ANDROID_STATUS="found at ${androidSdkPath}"
-            else
-              ANDROID_STATUS="not found"
-            fi
+            ANDROID_SDK_OUTPUT="$(nix build --no-link --print-out-paths "$HOME/repos/config#android-sdk")"
+            export ANDROID_HOME="$ANDROID_SDK_OUTPUT/libexec/android-sdk"
+            export ANDROID_SDK_ROOT="$ANDROID_HOME"
+            export NDK_HOME="$ANDROID_HOME/ndk/${ndkVersion}"
+            export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+            export LD_LIBRARY_PATH="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/lib64:$LD_LIBRARY_PATH"
+            ANDROID_STATUS="shared Nix SDK at $ANDROID_HOME"
 
             echo "══════════════════════════════════════════════"
             echo "  DayLight dev environment (migrated to config-canary shared libs)"

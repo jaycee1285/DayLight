@@ -15,10 +15,12 @@
 		y: number;
 		onclose: () => void;
 		onedit?: () => void;
+		/** Day to act on; defaults to today. */
+		date?: string;
 	}
 
-	let { habit, x, y, onclose, onedit }: Props = $props();
-	const today = getTodayDate();
+	let { habit, x, y, onclose, onedit, date }: Props = $props();
+	const today = $derived(date ?? getTodayDate());
 	const habitType = $derived(habit.frontmatter.habit_type || 'check');
 
 	const isCompletedToday = $derived.by(() => isHabitCompletedOnDate(habit.frontmatter, today));

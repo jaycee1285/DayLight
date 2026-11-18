@@ -25,6 +25,13 @@ export interface Meta {
 
 	/** Last known sync state for conflict detection */
 	syncState: SyncState | null;
+
+	/**
+	 * Theme preference ('system' | 'gtk' | a theme name), mirrored from
+	 * localStorage when the user picks one in Settings. dayshade, the Quick
+	 * Settings tile, has no localStorage and reads it from here.
+	 */
+	theme?: string;
 }
 
 export interface GoogleCalendarSettings {

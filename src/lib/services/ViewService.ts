@@ -749,23 +749,13 @@ export function detectCollisions(blocks: TimeBlock[]): Set<string> {
 }
 
 /**
- * Get tasks that are unplanned for given dates (scheduled but no time block)
+ * Get tasks that are available to plan.
  */
 export function getUnplannedTasksForDates(
 	tasks: ViewTask[],
-	dates: string[]
+	_dates: string[]
 ): ViewTask[] {
-	const dateSet = new Set(dates);
-	return tasks.filter((t) => {
-		if (t.frontmatter.status === 'float') return true;
-		// Exclude completed and overdue tasks
-		if (t.dateGroup === 'Wrapped' || t.dateGroup === 'Past') return false;
-		if (t.frontmatter.recurrence) return false;
-		const scheduled = t.effectiveDate || t.instanceDate || t.frontmatter.scheduled;
-		if (!scheduled || !dateSet.has(scheduled)) return false;
-		// Has a scheduled date in range but no time block
-		return t.frontmatter.startTime === null || t.frontmatter.plannedDuration === null;
-	});
+	return tasks.filter((t) => t.frontmatter.status === 'float');
 }
 
 /**

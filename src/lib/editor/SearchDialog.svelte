@@ -111,10 +111,14 @@
 </script>
 
 {#if open}
-	<!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-	<div class="delete-overlay" onclick={onclose}>
-		<!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-		<div class="delete-dialog search-dialog" onclick={(e) => e.stopPropagation()}>
+	<div class="delete-overlay"
+		role="button"
+		tabindex="-1"
+		aria-label="Close"
+		onclick={onclose}
+		onkeydown={(e) => { if (e.key === 'Escape') onclose(); }}
+	>
+		<div class="delete-dialog search-dialog" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
 			<div class="search-input-row">
 				<IconSearch width="18" height="18" />
 				<input

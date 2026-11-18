@@ -20,10 +20,10 @@
 </script>
 
 <aside class="planner-sidebar">
-	<!-- Unplanned tasks for this week -->
+	<!-- Float tasks available to schedule -->
 	<section class="sidebar-section">
 		<h3 class="sidebar-heading">
-			Unplanned this week
+			Float tasks
 			{#if unplanned.length > 0}
 				<span class="count">{unplanned.length}</span>
 			{/if}
@@ -35,7 +35,7 @@
 				{/each}
 			</div>
 		{:else}
-			<p class="empty-hint">All tasks have time blocks</p>
+			<p class="empty-hint">No float tasks</p>
 		{/if}
 	</section>
 

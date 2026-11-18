@@ -38,6 +38,12 @@
 	draggable="true"
 	ondragstart={ondragstart}
 	onclick={onclick}
+	onkeydown={(e) => {
+		if (e.key === 'Enter' || e.key === ' ') {
+			e.preventDefault();
+			onclick?.();
+		}
+	}}
 	role="button"
 	tabindex="0"
 	aria-label="{title} - {duration}"

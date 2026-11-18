@@ -1,0 +1,89 @@
+/* Generated from YAML theme: catppuccin-macchiato.yaml
+   Theme: catppuccin-macchiato (dark)
+   Primary: #EED49F (from accent)
+*/
+
+[data-theme="catppuccin-macchiato"] {
+  /* --- Surfaces --- */
+  --color-surface-50: 202 211 245; /* #CAD3F5 */
+  --color-surface-100: 194 202 236; /* #C2CAEC */
+  --color-surface-200: 127 134 161; /* #7F86A1 */
+  --color-surface-300:  94  99 123; /* #5E637B */
+  --color-surface-400:  82  87 110; /* #52576E */
+  --color-surface-500:  73  77  99; /* #494D63 */
+  --color-surface-600:  66  70  92; /* #42465C */
+  --color-surface-700:  58  61  82; /* #3A3D52 */
+  --color-surface-800:  48  51  71; /* #303347 */
+  --color-surface-900:  41  44  64; /* #292C40 */
+  --color-surface-950:  36  39  58; /* #24273A */
+
+  /* --- Primary (accent: #EED49F) --- */
+  --color-primary-50: 254 252 247;
+  --color-primary-100: 252 246 236;
+  --color-primary-200: 249 240 221;
+  --color-primary-300: 246 231 202;
+  --color-primary-400: 242 221 180;
+  --color-primary-500: 238 212 159;
+  --color-primary-600: 195 174 130;
+  --color-primary-700: 159 142 107;
+  --color-primary-800: 131 117  87;
+  --color-primary-900:  95  85  64;
+  --color-primary-950:  67  59  45;
+
+  /* --- Secondary (magenta) --- */
+  --color-secondary-50: 250 247 254;
+  --color-secondary-100: 244 236 253;
+  --color-secondary-200: 235 222 252;
+  --color-secondary-300: 224 203 250;
+  --color-secondary-400: 211 181 248;
+  --color-secondary-500: 198 160 246;
+  --color-secondary-600: 162 131 202;
+  --color-secondary-700: 133 107 165;
+  --color-secondary-800: 109  88 135;
+  --color-secondary-900:  79  64  98;
+  --color-secondary-950:  55  45  69;
+
+  /* --- Tertiary (green) --- */
+  --color-tertiary-50: 248 252 247;
+  --color-tertiary-100: 237 248 234;
+  --color-tertiary-200: 224 242 218;
+  --color-tertiary-300: 206 235 197;
+  --color-tertiary-400: 186 226 172;
+  --color-tertiary-500: 166 218 149;
+  --color-tertiary-600: 136 179 122;
+  --color-tertiary-700: 111 146 100;
+  --color-tertiary-800:  91 120  82;
+  --color-tertiary-900:  66  87  60;
+  --color-tertiary-950:  46  61  42;
+
+  /* --- Accent (cyan) --- */
+  --color-accent-50: 246 252 251;
+  --color-accent-100: 232 247 244;
+  --color-accent-200: 214 240 236;
+  --color-accent-300: 191 232 226;
+  --color-accent-400: 165 222 214;
+  --color-accent-500: 139 213 202;
+  --color-accent-600: 114 175 166;
+  --color-accent-700:  93 143 135;
+  --color-accent-800:  76 117 111;
+  --color-accent-900:  56  85  81;
+  --color-accent-950:  39  60  57;
+
+  /* --- Semantic --- */
+  --color-success-500: 166 218 149;
+  --color-warning-500: 238 212 159;
+  --color-error-500:   237 135 150;
+
+  /* --- App defaults --- */
+  --body-background-color: rgb(var(--color-surface-950));
+  --body-text-color:       202 211 245;
+
+  --theme-selection-bg:     94  99 123;
+  --theme-selection-fg:    202 211 245;
+
+  --color-on-primary:        0   0   0;
+  --color-overlay:         0 0 0;
+  --color-shadow:          0 0 0;
+  --color-hover-bg:        var(--color-surface-700);
+  --color-hover-bg-strong: var(--color-surface-600);
+}

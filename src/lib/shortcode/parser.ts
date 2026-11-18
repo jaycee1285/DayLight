@@ -14,8 +14,17 @@
  *   @wMWF          → recurrence: weekly on Mon/Wed/Fri
  *   @m             → recurrence: monthly (today's day-of-month)
  *   @m15           → recurrence: monthly on 15th
- *   @3d            → recurrence: every 3 days
- *   @2w            → recurrence: every 2 weeks
+ *   @3d            → scheduled: 3 days from today (once)
+ *   @2w            → scheduled: 2 weeks from today (once)
+ *   @fri           → scheduled: next Friday (mon tue wed thu fri sat sun; never today)
+ *   @by11-17       → due: Nov 17 (next occurrence of that date) — a deadline
+ *   @f             → status: float (dates typed alongside are kept)
+ *   @every3d       → recurrence: every 3 days
+ *   @every2w       → recurrence: every 2 weeks
+ *
+ * A date typed here wins over the add sheet's date picker: typing it was deliberate.
+ * (2026-11-15: @3d/@2w used to mean "every N"; John chose "once, N out" and moved
+ * repeating to @everyN.)
  */
 
 import type { Recurrence, WeekDay } from '../domain/recurrence';
@@ -32,6 +41,28 @@ export interface ParsedShortcodes {
 	scheduled: string | null;
 	/** Extracted recurrence from @recurrence shortcodes */
 	recurrence: Recurrence | null;
+	/** Deadline (YYYY-MM-DD) from @byM-D */
+	due: string | null;
+	/** True when @f was typed */
+	float: boolean;
+}
+
+const WEEKDAY_INDEX: Record<string, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+
+/** Days from today to the next given weekday, 1..7 (never 0: "@fri" on a Friday is next week). */
+function daysUntilWeekday(target: number, from = new Date()): number {
+	const diff = (target - from.getDay() + 7) % 7;
+	return diff === 0 ? 7 : diff;
+}
+
+/** Month-day → the next occurrence on or after today (rolls into next year once passed). */
+function nextMonthDay(month: number, day: number): string | null {
+	if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+	const today = getTodayDate();
+	const pad = (n: number) => String(n).padStart(2, '0');
+	const year = new Date().getFullYear();
+	const candidate = `${year}-${pad(month)}-${pad(day)}`;
+	return candidate >= today ? candidate : `${year + 1}-${pad(month)}-${pad(day)}`;
 }
 
 /** Day letter map: single char → WeekDay */
@@ -55,12 +86,56 @@ const PROJECT_PATTERN = /\+([a-zA-Z0-9_-]+)/g;
  */
 const AT_PATTERNS: Array<{
 	regex: RegExp;
-	parse: (match: RegExpExecArray) => { scheduled?: string; recurrence?: Recurrence } | null;
+	parse: (
+		match: RegExpExecArray
+	) => { scheduled?: string; recurrence?: Recurrence; due?: string; float?: boolean } | null;
 }> = [
 	// @tom → tomorrow
 	{
 		regex: /^@tom$/i,
 		parse: () => ({ scheduled: getOffsetDate(1) })
+	},
+	// @mon..@sun → next occurrence of that weekday (never today)
+	{
+		regex: /^@(mon|tue|wed|thu|fri|sat|sun)$/i,
+		parse: (m) => ({ scheduled: getOffsetDate(daysUntilWeekday(WEEKDAY_INDEX[m[1].toLowerCase()])) })
+	},
+	// @f → float
+	{
+		regex: /^@f$/i,
+		parse: () => ({ float: true })
+	},
+	// @by{M}-{D} → deadline
+	{
+		regex: /^@by(\d{1,2})-(\d{1,2})$/i,
+		parse: (m) => {
+			const due = nextMonthDay(parseInt(m[1], 10), parseInt(m[2], 10));
+			return due ? { due } : null;
+		}
+	},
+	// @{N}d / @{N}w → once, N days / weeks from today
+	{
+		regex: /^@(\d+)([dw])$/,
+		parse: (m) => {
+			const n = parseInt(m[1], 10);
+			if (n < 1) return null;
+			return { scheduled: getOffsetDate(m[2] === 'w' ? n * 7 : n) };
+		}
+	},
+	// @every{N}d / @every{N}w → repeating every N days / weeks
+	{
+		regex: /^@every(\d+)([dw])$/i,
+		parse: (m) => {
+			const interval = parseInt(m[1], 10);
+			if (interval < 1) return null;
+			return {
+				recurrence: {
+					frequency: m[2].toLowerCase() === 'w' ? ('weekly' as const) : ('daily' as const),
+					interval,
+					startDate: getTodayDate()
+				}
+			};
+		}
 	},
 	// @d{M}-{D} → date with month-day (e.g. @d3-15 = March 15)
 	{
@@ -86,36 +161,6 @@ const AT_PATTERNS: Array<{
 			const month = String(now.getMonth() + 1).padStart(2, '0');
 			const dayStr = String(day).padStart(2, '0');
 			return { scheduled: `${year}-${month}-${dayStr}` };
-		}
-	},
-	// @{N}d → recurrence: every N days (N >= 2)
-	{
-		regex: /^@(\d+)d$/,
-		parse: (m) => {
-			const interval = parseInt(m[1], 10);
-			if (interval < 1) return null;
-			return {
-				recurrence: {
-					frequency: 'daily' as const,
-					interval,
-					startDate: getTodayDate()
-				}
-			};
-		}
-	},
-	// @{N}w → recurrence: every N weeks (N >= 2)
-	{
-		regex: /^@(\d+)w$/,
-		parse: (m) => {
-			const interval = parseInt(m[1], 10);
-			if (interval < 1) return null;
-			return {
-				recurrence: {
-					frequency: 'weekly' as const,
-					interval,
-					startDate: getTodayDate()
-				}
-			};
 		}
 	},
 	// @w{DAYS} → weekly on specific days (e.g. @wMWF)
@@ -196,7 +241,9 @@ const AT_PATTERNS: Array<{
  * Try to parse an @-token as a date or recurrence shortcode.
  * Returns the parsed result or null if unrecognized.
  */
-function parseAtToken(token: string): { scheduled?: string; recurrence?: Recurrence } | null {
+function parseAtToken(
+	token: string
+): { scheduled?: string; recurrence?: Recurrence; due?: string; float?: boolean } | null {
 	for (const pattern of AT_PATTERNS) {
 		const match = pattern.regex.exec(token);
 		if (match) {
@@ -214,6 +261,8 @@ export function parseShortcodes(text: string): ParsedShortcodes {
 	let project: string | null = null;
 	let scheduled: string | null = null;
 	let recurrence: Recurrence | null = null;
+	let due: string | null = null;
+	let float = false;
 
 	// Extract tags
 	let match: RegExpExecArray | null;
@@ -246,6 +295,12 @@ export function parseShortcodes(text: string): ParsedShortcodes {
 			if (parsed.recurrence && !recurrence) {
 				recurrence = parsed.recurrence;
 			}
+			if (parsed.due && !due) {
+				due = parsed.due;
+			}
+			if (parsed.float) {
+				float = true;
+			}
 			atTokensToRemove.push(fullToken);
 		}
 		// Unrecognized @tokens are left in the title
@@ -261,7 +316,7 @@ export function parseShortcodes(text: string): ParsedShortcodes {
 	}
 	title = title.replace(/\s+/g, ' ').trim();
 
-	return { title, tags, project, scheduled, recurrence };
+	return { title, tags, project, scheduled, recurrence, due, float };
 }
 
 /**

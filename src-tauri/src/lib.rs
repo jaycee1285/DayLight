@@ -1,3 +1,4 @@
+mod task_index;
 mod tasks;
 mod theme;
 
@@ -184,6 +185,8 @@ pub fn run() {
             fetch_url,
             tauri_ready,
             theme::get_gtk_colors,
+            theme::list_theme_files,
+            theme::read_active_theme,
             tasks::load_grouped_tasks
         ])
         .plugin(tauri_plugin_shell::init())

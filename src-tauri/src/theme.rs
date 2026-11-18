@@ -181,3 +181,47 @@ pub fn setup_gtk_watcher(app: &AppHandle) {
         }
     });
 }
+
+/// One YAML theme file from the synced themes folder.
+#[derive(Debug, Serialize)]
+pub struct ThemeFile {
+    pub name: String,
+    pub content: String,
+}
+
+/// List base16 / Gogh YAML themes from `<data_path>/../themes` — the synced
+/// `~/syncthing/themes` folder that base16changer also reads. Sorted by name,
+/// case-insensitive. Files over 64 KB are skipped (themes are a few hundred bytes).
+/// Conversion to CSS happens in the frontend (`src/lib/base16-theme.ts`).
+#[tauri::command]
+pub fn list_theme_files(data_path: String) -> Result<Vec<ThemeFile>, String> {
+    let data = PathBuf::from(&data_path);
+    let dir = data.parent().unwrap_or(&data).join("themes");
+    let entries = fs::read_dir(&dir).map_err(|e| format!("Failed to read {}: {}", dir.display(), e))?;
+    let mut files: Vec<ThemeFile> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let is_yaml = name.ends_with(".yaml") || name.ends_with(".yml");
+            if !is_yaml || name.contains(".sync-conflict-") {
+                return None;
+            }
+            if entry.metadata().ok()?.len() > 64 * 1024 {
+                return None;
+            }
+            let content = fs::read_to_string(entry.path()).ok()?;
+            Some(ThemeFile { name, content })
+        })
+        .collect();
+    files.sort_by_key(|f| f.name.to_lowercase());
+    Ok(files)
+}
+
+/// Contents of `<data_path>/../themes/active.json` — the theme the Fokus launcher last
+/// published (see ~/repos/FokusLauncher/traverse/synced-themes.md). `None` if absent.
+#[tauri::command]
+pub fn read_active_theme(data_path: String) -> Option<String> {
+    let data = PathBuf::from(&data_path);
+    let file = data.parent().unwrap_or(&data).join("themes").join("active.json");
+    fs::read_to_string(file).ok().filter(|s| s.len() <= 64 * 1024)
+}

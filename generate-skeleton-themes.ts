@@ -99,6 +99,7 @@ function isDistinctiveAccent(color: RGB, bg: RGB, fg: RGB, minDistance = 60, min
  */
 function findAccentColor(colors: KittyColors, bg: RGB, fg: RGB): { color: RGB; source: string } | null {
 	const candidates = [
+		'accent',
 		'cursor',
 		'selection_background',
 		'active_border_color',
@@ -212,6 +213,23 @@ function parseKittyConf(path: string): KittyColors {
  */
 function parseYamlTheme(path: string): KittyColors {
 	const text = readFileSync(path, 'utf-8');
+	if (/^system:\s*["']?base16["']?\s*$/m.test(text)) {
+		const palette = Object.fromEntries(
+			[...text.matchAll(/^\s*(base[0-9a-fA-F]{2}):\s*["'](#[0-9a-fA-F]{6})["']/gm)]
+				.map(([, key, value]) => [key.toLowerCase(), value])
+		);
+		const required = ['base00', 'base05', 'base08', 'base0a', 'base0b', 'base0c', 'base0d', 'base0e'];
+		for (const key of required) {
+			if (!palette[key]) throw new Error(`${path}: missing ${key}`);
+		}
+		const result: KittyColors = { background: palette.base00, foreground: palette.base05 };
+		const ansi = ['base00', 'base08', 'base0b', 'base0a', 'base0d', 'base0e', 'base0c', 'base05',
+			'base03', 'base08', 'base0b', 'base0a', 'base0d', 'base0e', 'base0c', 'base07'];
+		ansi.forEach((key, index) => { if (palette[key]) result[`color${index}`] = palette[key]; });
+		const accent = text.match(/^accent:\s*["']?#?([0-9a-fA-F]{6})["']?\s*$/m)?.[1];
+		if (accent) result.accent = `#${accent}`;
+		return result;
+	}
 	const result: KittyColors = { background: '#000000', foreground: '#ffffff' };
 	for (const line of text.split('\n')) {
 		const match = line.match(/^\s*([\w]+):\s*'(#[0-9a-fA-F]{6})'/);
@@ -265,7 +283,8 @@ function generateThemeCssWithInfo(
 
 	// Color scales from terminal ANSI colors
 	// First, try to find a distinctive accent color from theme metadata
-	const detectedAccent = findAccentColor(colors, bg, fg);
+	const explicitAccent = getColor(colors, 'accent');
+	const detectedAccent = explicitAccent ? { color: explicitAccent, source: 'accent' } : findAccentColor(colors, bg, fg);
 
 	const blue = getColor(colors, 'color4') ?? (isDark ? [100, 149, 237] as RGB : [65, 105, 225] as RGB);
 	const brightBlue = getColor(colors, 'color12');
@@ -390,7 +409,8 @@ const SKIP_PATTERNS = [/flexoki/i, /ayu/i];
 // Dedup: prefer files without underscores (space versions)
 const seen = new Map<string, string>(); // normalized name → path
 
-const files = readdirSync(THEMES_DIR).filter((f) => f.endsWith('.conf') || f.endsWith('.yml') || f.endsWith('.yaml'));
+const inputPath = process.argv[2];
+const files = inputPath ? [basename(inputPath)] : readdirSync(THEMES_DIR).filter((f) => f.endsWith('.conf') || f.endsWith('.yml') || f.endsWith('.yaml'));
 for (const f of files) {
 	if (SKIP.has(f)) continue;
 	if (SKIP_PATTERNS.some((p) => p.test(f))) continue;
@@ -417,7 +437,7 @@ mkdirSync(OUTPUT_DIR, { recursive: true });
 const generated: { file: string; dataTheme: string; name: string; isDark: boolean }[] = [];
 
 for (const [normalized, filename] of seen) {
-	const path = join(THEMES_DIR, filename);
+	const path = inputPath ? inputPath : join(THEMES_DIR, filename);
 	const isYaml = filename.endsWith('.yml') || filename.endsWith('.yaml');
 	const colors = isYaml ? parseYamlTheme(path) : parseKittyConf(path);
 

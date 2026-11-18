@@ -58,6 +58,15 @@
 			result.push({ type: 'recurrence', value: describeRecurrence(parsed.recurrence) });
 		}
 
+		// Deadline and float reuse the date chip so what you typed is confirmed before saving.
+		if (parsed.due) {
+			result.push({ type: 'date', value: `by ${parsed.due}` });
+		}
+
+		if (parsed.float) {
+			result.push({ type: 'date', value: 'float' });
+		}
+
 		return result;
 	});
 

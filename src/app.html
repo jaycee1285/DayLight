@@ -16,6 +16,7 @@
 				var DARK = [
 					'flexoki-dark',
 					'ayu-dark',
+					'catppuccin-macchiato',
 					'everforest-dark-hard',
 					'glacier',
 					'gruvbox-material-dark',
@@ -38,9 +39,23 @@
 					'solarized-light'
 				]);
 				var theme = 'flexoki-light';
+				var b16Mode = null;
 				try {
 					var saved = localStorage.getItem('daylight-theme');
-					if (saved === 'gtk') {
+					var b16 = null;
+					if (saved && saved.indexOf('b16:') === 0) {
+						// Base16 YAML theme picked in Settings: its generated CSS is cached
+						// (see src/lib/base16-theme.ts). Inject it before first paint.
+						try { b16 = JSON.parse(localStorage.getItem('daylight-b16') || 'null'); } catch (e) {}
+					}
+					if (b16 && b16.pref === saved && b16.css) {
+						var style = document.createElement('style');
+						style.id = 'daylight-base16';
+						style.textContent = b16.css;
+						document.head.appendChild(style);
+						theme = 'base16-live';
+						b16Mode = b16.mode === 'dark' ? 'dark' : 'light';
+					} else if (saved === 'gtk') {
 						// GTK colors applied async after Tauri init; use stored dark preference for base
 						theme =
 							localStorage.getItem('daylight-gtk-dark') === 'true'
@@ -58,7 +73,7 @@
 				}
 				var root = document.documentElement;
 				root.setAttribute('data-theme', theme);
-				root.setAttribute('data-mode', DARK.indexOf(theme) !== -1 ? 'dark' : 'light');
+				root.setAttribute('data-mode', b16Mode || (DARK.indexOf(theme) !== -1 ? 'dark' : 'light'));
 			})();
 		</script>
 		%sveltekit.head%

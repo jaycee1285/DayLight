@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import {
 		createDailyRecurrence,
 		createWeeklyRecurrence,
@@ -27,25 +28,29 @@
 
 	let { initialRecurrence = null, startDate, onsave, oncancel, inline = false, onchange }: Props = $props();
 
+	// Seed the form once. Deliberately not reactive: in inline mode the parent feeds our own
+	// onchange output back in as initialRecurrence, and re-seeding would fight the user's edits.
+	const initial = untrack(() => initialRecurrence);
+
 	// Frequency selection
 	type FrequencyType = 'daily' | 'weekly' | 'monthly' | 'yearly';
-	let frequency = $state<FrequencyType>(initialRecurrence?.frequency || 'daily');
+	let frequency = $state<FrequencyType>(initial?.frequency || 'daily');
 
 	// Daily options
-	let dailyInterval = $state(initialRecurrence?.interval || 1);
+	let dailyInterval = $state(initial?.interval || 1);
 
 	// Weekly options
-	let weeklyDays = $state<WeekDay[]>(initialRecurrence?.weekDays || []);
-	let weeklyInterval = $state(initialRecurrence?.interval || 1);
+	let weeklyDays = $state<WeekDay[]>(initial?.weekDays || []);
+	let weeklyInterval = $state(initial?.interval || 1);
 
 	// Monthly options
 	type MonthlyMode = 'dayOfMonth' | 'nthWeekday';
 	let monthlyMode = $state<MonthlyMode>(
-		initialRecurrence?.nthWeekday !== undefined ? 'nthWeekday' : 'dayOfMonth'
+		initial?.nthWeekday !== undefined ? 'nthWeekday' : 'dayOfMonth'
 	);
-	let monthlyDay = $state(initialRecurrence?.dayOfMonth || new Date().getDate());
-	let monthlyNth = $state(initialRecurrence?.nthWeekday || 1);
-	let monthlyWeekday = $state<WeekDay>(initialRecurrence?.weekdayForNth || 'mon');
+	let monthlyDay = $state(initial?.dayOfMonth || new Date().getDate());
+	let monthlyNth = $state(initial?.nthWeekday || 1);
+	let monthlyWeekday = $state<WeekDay>(initial?.weekdayForNth || 'mon');
 
 	const weekDayOptions: { value: WeekDay; label: string }[] = [
 		{ value: 'sun', label: 'Su' },

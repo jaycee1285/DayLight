@@ -270,6 +270,7 @@
 		flex-shrink: 0;
 		text-align: center;
 		-moz-appearance: textfield;
+		appearance: textfield;
 	}
 
 	.goal-input::-webkit-inner-spin-button,

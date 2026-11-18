@@ -19,6 +19,15 @@
 		resolveSystemTheme,
 		resolveThemePreference
 	} from '$lib/theme';
+	import {
+		BASE16_ACTIVE,
+		BASE16_PREFIX,
+		refreshActiveTheme,
+		isBase16Preference,
+		listBase16Themes,
+		prepareBase16Theme,
+		type ThemeFile
+	} from '$lib/base16-theme';
 
 	function handleScanConflicts() {
 		goto('/conflicts');
@@ -38,6 +47,8 @@
 	let isTauri = $state(false);
 	let isMobile = $state(false);
 	let selectedTheme = $state('flexoki-light');
+	// YAML themes from the synced themes folder (~/syncthing/themes), converted on pick.
+	let base16Themes = $state<ThemeFile[]>([]);
 	let initialized = $state(false);
 	let hasStoragePermission = $state(true); // Assume true on non-Android
 	let layoutOverride = $state<'auto' | 'mobile' | 'desktop'>('auto');
@@ -148,6 +159,9 @@
 		if (isTauri) {
 			getDataPath().then((path) => {
 				dataPath = path;
+				listBase16Themes(path)
+					.then((files) => (base16Themes = files))
+					.catch((err) => console.warn('[Settings] No base16 themes folder:', err));
 			}).catch(() => {
 				dataPath = isMobile ? '/storage/emulated/0/Download/TaskNotes' : null;
 			});
@@ -198,6 +212,22 @@
 		const preference = target.value;
 		selectedTheme = preference;
 
+		// Base16 pick: convert the YAML now and cache the CSS, so resolveThemePreference
+		// (and app.html on the next launch) can apply it without touching the filesystem.
+		if (preference === BASE16_ACTIVE) {
+			// Follow whatever the Fokus launcher last published (themes/active.json).
+			if (dataPath && !(await refreshActiveTheme(dataPath))) {
+				console.warn('[Settings] themes/active.json missing or unreadable');
+			}
+		} else if (isBase16Preference(preference)) {
+			const file = base16Themes.find((f) => `${BASE16_PREFIX}${f.name}` === preference);
+			try {
+				if (file) prepareBase16Theme(file.name, file.content);
+			} catch (err) {
+				console.error('[Settings] Could not convert base16 theme:', err);
+			}
+		}
+
 		// Attributes first, synchronously — see the note in +layout.svelte's
 		// applyTheme(). The async GTK work below only refines what is already set.
 		const resolved = resolveThemePreference(preference);
@@ -208,6 +238,12 @@
 		} catch {
 			// Ignore theme persistence errors.
 		}
+
+		// Only on an explicit pick, never at boot, so two devices do not trade
+		// meta.json writes on every launch. dayshade reads it from here.
+		persistMeta({ ...store.meta, theme: preference }).catch((err) =>
+			console.error('[Settings] Failed to mirror theme to meta.json:', err)
+		);
 
 		if (preference === 'gtk') {
 			try {
@@ -877,6 +913,18 @@
 					{#each themeOptions as option (option.value)}
 						<option value={option.value}>{option.label}</option>
 					{/each}
+					{#if isTauri}
+						<option value={BASE16_ACTIVE}>Follow synced theme (set in Fokus)</option>
+					{/if}
+					{#if base16Themes.length > 0}
+						<optgroup label="Synced themes folder">
+							{#each base16Themes as file (file.name)}
+								<option value={`${BASE16_PREFIX}${file.name}`}>
+									{file.name.replace(/\.ya?ml$/, '')}
+								</option>
+							{/each}
+						</optgroup>
+					{/if}
 				</select>
 			{/if}
 			{#if selectedTheme === 'system'}

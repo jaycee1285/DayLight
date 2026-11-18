@@ -18,10 +18,13 @@
 
 	interface Props {
 		habit: ViewTask;
+		/** Day this row reads and writes (YYYY-MM-DD). Defaults to today; /habits passes
+		 *  yesterday when backfilling ("last night's cigs"). */
+		date?: string;
 	}
 
-	let { habit }: Props = $props();
-	const today = getTodayDate();
+	let { habit, date }: Props = $props();
+	const today = $derived(date ?? getTodayDate());
 
 	const habitType = $derived(habit.frontmatter.habit_type || 'check');
 	const completed = $derived(isHabitCompletedOnDate(habit.frontmatter, today));
@@ -219,6 +222,7 @@
 {#if menuOpen}
 	<HabitContextMenu
 		{habit}
+		date={today}
 		x={menuPosition.x}
 		y={menuPosition.y}
 		onclose={closeContextMenu}

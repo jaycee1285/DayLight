@@ -539,10 +539,14 @@
 />
 
 {#if showDeleteDialog && deleteTarget}
-	<!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-	<div class="delete-overlay" onclick={() => (showDeleteDialog = false)}>
-		<!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-		<div class="delete-dialog" onclick={(e) => e.stopPropagation()}>
+	<div class="delete-overlay"
+		role="button"
+		tabindex="-1"
+		aria-label="Close"
+		onclick={() => (showDeleteDialog = false)}
+		onkeydown={(e) => { if (e.key === 'Escape') showDeleteDialog = false; }}
+	>
+		<div class="delete-dialog" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
 			<div class="delete-title">Delete {deleteTarget.isDir ? 'folder' : 'note'}?</div>
 			<div class="delete-text">
 				This will permanently delete <strong>{deleteTarget.name}</strong>.
@@ -558,10 +562,14 @@
 {/if}
 
 {#if showActionSheet && actionTarget}
-	<!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-	<div class="delete-overlay" onclick={() => (showActionSheet = false)}>
-		<!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-		<div class="action-sheet" onclick={(e) => e.stopPropagation()}>
+	<div class="delete-overlay"
+		role="button"
+		tabindex="-1"
+		aria-label="Close"
+		onclick={() => (showActionSheet = false)}
+		onkeydown={(e) => { if (e.key === 'Escape') showActionSheet = false; }}
+	>
+		<div class="action-sheet" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
 			<div class="action-sheet-title">{actionTarget.name}</div>
 			<button type="button" class="action-row" onclick={startMove}>
 				<IconMoveRight width="18" height="18" />
@@ -587,10 +595,14 @@
 {/if}
 
 {#if showRenameDialog}
-	<!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-	<div class="delete-overlay" onclick={() => (showRenameDialog = false)}>
-		<!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-		<div class="delete-dialog" onclick={(e) => e.stopPropagation()}>
+	<div class="delete-overlay"
+		role="button"
+		tabindex="-1"
+		aria-label="Close"
+		onclick={() => (showRenameDialog = false)}
+		onkeydown={(e) => { if (e.key === 'Escape') showRenameDialog = false; }}
+	>
+		<div class="delete-dialog" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
 			<div class="delete-title">Rename {getEntryLabel(actionTarget)}</div>
 			<input class="rename-input" bind:value={renameValue} placeholder="New name" />
 			{#if renameError}
@@ -607,10 +619,14 @@
 {/if}
 
 {#if showMoveDialog}
-	<!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-	<div class="delete-overlay" onclick={() => (showMoveDialog = false)}>
-		<!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-		<div class="delete-dialog" onclick={(e) => e.stopPropagation()}>
+	<div class="delete-overlay"
+		role="button"
+		tabindex="-1"
+		aria-label="Close"
+		onclick={() => (showMoveDialog = false)}
+		onkeydown={(e) => { if (e.key === 'Escape') showMoveDialog = false; }}
+	>
+		<div class="delete-dialog" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
 			<div class="delete-title">Move {getEntryLabel(actionTarget)}</div>
 			<div class="move-current-path">
 				{movePickerPath || '/'}
@@ -649,10 +665,14 @@
 {/if}
 
 {#if showCreateFolderDialog}
-	<!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-	<div class="delete-overlay" onclick={() => (showCreateFolderDialog = false)}>
-		<!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-		<div class="delete-dialog" onclick={(e) => e.stopPropagation()}>
+	<div class="delete-overlay"
+		role="button"
+		tabindex="-1"
+		aria-label="Close"
+		onclick={() => (showCreateFolderDialog = false)}
+		onkeydown={(e) => { if (e.key === 'Escape') showCreateFolderDialog = false; }}
+	>
+		<div class="delete-dialog" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
 			<div class="delete-title">Create folder</div>
 			<input class="rename-input" bind:value={createFolderValue} placeholder="Folder name" />
 			{#if createFolderError}

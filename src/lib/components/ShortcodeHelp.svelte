@@ -41,8 +41,20 @@
 			<p class="text-sm opacity-70 mb-2">Dates</p>
 			<ul class="shortcut-list">
 				<li><span><code>@tom</code></span><span class="shortcode-desc">Schedule for tomorrow</span></li>
+				<li><span><code>@fri</code></span><span class="shortcode-desc">Next Friday (mon…sun; never today)</span></li>
+				<li><span><code>@3d</code></span><span class="shortcode-desc">Once, 3 days from today</span></li>
+				<li><span><code>@2w</code></span><span class="shortcode-desc">Once, 2 weeks from today</span></li>
 				<li><span><code>@d22</code></span><span class="shortcode-desc">Schedule for the 22nd this month</span></li>
 				<li><span><code>@d3-15</code></span><span class="shortcode-desc">Schedule for March 15</span></li>
+			</ul>
+			<p class="text-xs opacity-50 mt-2">A typed date wins over the date picker.</p>
+		</div>
+
+		<div>
+			<p class="text-sm opacity-70 mb-2">Deadline &amp; float</p>
+			<ul class="shortcut-list">
+				<li><span><code>@by11-17</code></span><span class="shortcode-desc">Deadline Nov 17 (sets due)</span></li>
+				<li><span><code>@f</code></span><span class="shortcode-desc">Float: exists, not assigned yet</span></li>
 			</ul>
 		</div>
 
@@ -54,8 +66,8 @@
 				<li><span><code>@wMWF</code></span><span class="shortcode-desc">Weekly on Mon/Wed/Fri</span></li>
 				<li><span><code>@m</code></span><span class="shortcode-desc">Repeat monthly</span></li>
 				<li><span><code>@m15</code></span><span class="shortcode-desc">Monthly on the 15th</span></li>
-				<li><span><code>@3d</code></span><span class="shortcode-desc">Every 3 days</span></li>
-				<li><span><code>@2w</code></span><span class="shortcode-desc">Every 2 weeks</span></li>
+				<li><span><code>@every3d</code></span><span class="shortcode-desc">Every 3 days</span></li>
+				<li><span><code>@every2w</code></span><span class="shortcode-desc">Every 2 weeks</span></li>
 			</ul>
 			<p class="text-xs opacity-50 mt-2">Day letters: M=Mon T=Tue W=Wed R=Thu F=Fri S=Sat U=Sun</p>
 		</div>

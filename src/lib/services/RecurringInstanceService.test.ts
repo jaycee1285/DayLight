@@ -35,6 +35,11 @@ function createTestFrontmatter(overrides: Partial<TaskFrontmatter> = {}): TaskFr
 		seriesId: null,
 		isSeriesTemplate: false,
 		parentId: null,
+		habit_type: null,
+		habit_goal: null,
+		habit_unit: null,
+		habit_target_days: null,
+		habit_entries: {},
 		timeEntries: [],
 		dateCreated: '2026-01-24T12:00:00.000Z',
 		dateModified: '2026-01-25T10:00:00.000Z',
@@ -137,6 +142,7 @@ describe('completeInstance', () => {
 
 		expect(result).toBe(true);
 		expect(frontmatter.complete_instances).toContain('2026-01-25');
+		expect(frontmatter.active_instances).not.toContain('2026-01-25');
 	});
 
 	it('removes from skipped_instances if present', () => {
@@ -150,6 +156,7 @@ describe('completeInstance', () => {
 
 		expect(frontmatter.skipped_instances).not.toContain('2026-01-25');
 		expect(frontmatter.complete_instances).toContain('2026-01-25');
+		expect(frontmatter.active_instances).not.toContain('2026-01-25');
 	});
 
 	it('returns false if date is not active', () => {
@@ -199,6 +206,7 @@ describe('skipInstance', () => {
 
 		expect(result).toBe(true);
 		expect(frontmatter.skipped_instances).toContain('2026-01-25');
+		expect(frontmatter.active_instances).not.toContain('2026-01-25');
 	});
 
 	it('removes from complete_instances if present', () => {
@@ -227,6 +235,7 @@ describe('uncompleteInstance', () => {
 
 		expect(result).toBe(true);
 		expect(frontmatter.complete_instances).not.toContain('2026-01-25');
+		expect(frontmatter.active_instances).toContain('2026-01-25');
 	});
 
 	it('returns false if not completed', () => {
@@ -494,6 +503,22 @@ describe('processRecurringInstances', () => {
 		expect(task.active_instances.filter((d) => d === '2026-01-25')).toHaveLength(1);
 	});
 
+	it('prunes completed and skipped dates from active_instances', () => {
+		const tasks = new Map<string, TaskFrontmatter>();
+		const task = createTestFrontmatter({
+			recurrence: 'DTSTART:20260120;FREQ=DAILY',
+			active_instances: ['2026-01-23', '2026-01-24', '2026-01-25'],
+			complete_instances: ['2026-01-23'],
+			skipped_instances: ['2026-01-24']
+		});
+		tasks.set('Daily Task.md', task);
+
+		const result = processRecurringInstances(tasks, undefined, TODAY);
+
+		expect(result.updatedFiles).toContain('Daily Task.md');
+		expect(task.active_instances).toEqual(['2026-01-25']);
+	});
+
 	it('adds instances within look-behind window', () => {
 		const tasks = new Map<string, TaskFrontmatter>();
 		const task = createTestFrontmatter({
@@ -542,7 +567,11 @@ describe('processRecurringInstances', () => {
 		});
 		tasks.set('Weekly Task.md', task);
 
-		processRecurringInstances(tasks, undefined, TODAY);
+		processRecurringInstances(
+			tasks,
+			{ lookAheadDays: 1, lookBehindDays: 7 },
+			TODAY
+		);
 
 		// Should contain 2026-01-19 (past Monday in lookBehind) and 2026-01-26 (next Monday)
 		expect(task.active_instances).toContain('2026-01-19');

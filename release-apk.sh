@@ -9,15 +9,24 @@
 #
 set -euo pipefail
 
-REPO_PATH="${1:-.}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [[ "${DAYLIGHT_RELEASE_IN_NIX:-}" != "1" ]]; then
+  exec nix develop "$SCRIPT_DIR" --command env DAYLIGHT_RELEASE_IN_NIX=1 \
+    "$SCRIPT_DIR/release-apk.sh" "$@"
+fi
+
+REPO_PATH="${1:-$SCRIPT_DIR}"
 cd "$REPO_PATH"
 
 REPO=$(basename "$(pwd)")
 
-# Android SDK/NDK paths
-ANDROID_SDK="$HOME/.local/share/android-sdk"
-NDK_VERSION="27.2.12479018"
-NDK_PATH="$ANDROID_SDK/ndk/$NDK_VERSION"
+# Android SDK/NDK paths are provided by the Nix development shell.
+: "${ANDROID_HOME:?Android SDK environment missing; run through nix develop}"
+: "${ANDROID_SDK_ROOT:?Android SDK root environment missing; run through nix develop}"
+: "${NDK_HOME:?Android NDK environment missing; run through nix develop}"
+ANDROID_SDK="$ANDROID_HOME"
+NDK_PATH="$NDK_HOME"
 
 # Verify this looks like a Tauri project
 if [[ ! -f "src-tauri/tauri.conf.json" ]]; then
@@ -36,36 +45,12 @@ echo "==> Building $REPO APK"
 # Verify NDK exists
 if [[ ! -d "$NDK_PATH" ]]; then
   echo "Error: NDK not found at $NDK_PATH"
-  echo "Install with: curl -LO https://dl.google.com/android/repository/android-ndk-r25b-linux.zip"
-  echo "             unzip android-ndk-r25b-linux.zip -d $ANDROID_SDK/ndk/"
-  echo "             mv $ANDROID_SDK/ndk/android-ndk-r25b $NDK_PATH"
   exit 1
-fi
-
-# NixOS fix: Android SDK scripts use #!/bin/bash which doesn't exist on NixOS
-# Patch them to use #!/usr/bin/env bash instead
-if [[ ! -f "/bin/bash" ]]; then
-  echo "==> Patching Android SDK shebangs for NixOS..."
-
-  # NDK clang wrappers
-  for f in "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/"*-clang \
-           "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/"*-clang++; do
-    if head -1 "$f" 2>/dev/null | grep -q '^#!/bin/bash$'; then
-      sed -i '1s|^#!/bin/bash$|#!/usr/bin/env bash|' "$f"
-    fi
-  done
-
-  # Build-tools (apksigner, d8, etc.)
-  for f in "$ANDROID_SDK/build-tools/"*/apksigner \
-           "$ANDROID_SDK/build-tools/"*/d8; do
-    if [[ -f "$f" ]] && head -1 "$f" 2>/dev/null | grep -q '^#!/bin/bash$'; then
-      sed -i '1s|^#!/bin/bash$|#!/usr/bin/env bash|' "$f"
-    fi
-  done
 fi
 
 # Set Android environment
 export ANDROID_HOME="$ANDROID_SDK"
+export ANDROID_SDK_ROOT="$ANDROID_SDK"
 export NDK_HOME="$NDK_PATH"
 
 # Clean frontend and Android build caches

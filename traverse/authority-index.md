@@ -13,6 +13,8 @@ observes:
   - calendar-page
   - habits-page
   - markdown-store
+  - task-index
+  - base16-themes
 persists_to: []
 depends_on:
   - editor-page
@@ -57,6 +59,16 @@ Sole UI for formatting triggers. Commands themselves belong to ProseMirror/milkd
 ### Task file state
 **Authority**: [Markdown Store](markdown-store.md)
 Single in-memory authority for task data. Editor delegates task saves here.
+
+### Task load order and index cache
+**Authority**: [Task Index](task-index.md)
+Rust loader owns which files load first (in-file-date recency buckets) and the disposable
+`<data>/.daylight/tasks-index.json` cache. The Markdown files always win.
+
+### Runtime base16 themes
+**Authority**: [Base16 Themes](base16-themes.md)
+Any YAML in the synced themes folder is converted at pick time and cached per device.
+Baked Skeleton themes remain available alongside.
 
 ### Global chrome visibility
 **Authority**: [Layout Shell](layout-shell.md)

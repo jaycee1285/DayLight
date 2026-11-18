@@ -75,14 +75,30 @@ export function processRecurringInstances(
 				continue;
 			}
 
+			// active_instances is the unresolved work set. Completion and skip
+			// histories live in their respective ledgers, so remove any resolved
+			// dates left behind by older versions of the app.
+			const resolvedDates = new Set([
+				...frontmatter.complete_instances,
+				...frontmatter.skipped_instances
+			]);
+			const unresolvedInstances = [
+				...new Set(frontmatter.active_instances.filter((date) => !resolvedDates.has(date)))
+			].sort();
+
+			let wasUpdated =
+				unresolvedInstances.length !== frontmatter.active_instances.length ||
+				unresolvedInstances.some((date, index) => date !== frontmatter.active_instances[index]);
+
+			if (wasUpdated) {
+				frontmatter.active_instances = unresolvedInstances;
+			}
+
 			// Generate occurrences within the window
 			const occurrences = generateOccurrences(recurrence, windowStart, windowEnd);
 
-			// Check if today is in the occurrences and needs to be added to active_instances
-			let wasUpdated = false;
-
 			for (const date of occurrences) {
-				if (!frontmatter.active_instances.includes(date)) {
+				if (!resolvedDates.has(date) && !frontmatter.active_instances.includes(date)) {
 					frontmatter.active_instances.push(date);
 					wasUpdated = true;
 				}
@@ -91,6 +107,7 @@ export function processRecurringInstances(
 			// Sort instances chronologically
 			if (wasUpdated) {
 				frontmatter.active_instances.sort();
+				frontmatter.dateModified = new Date().toISOString();
 				updated.push(filename);
 			}
 		} catch (error) {
@@ -189,6 +206,7 @@ export function completeInstance(
 	// Add to completed
 	frontmatter.complete_instances.push(date);
 	frontmatter.complete_instances.sort();
+	frontmatter.active_instances = frontmatter.active_instances.filter((activeDate) => activeDate !== date);
 	frontmatter.dateModified = new Date().toISOString();
 
 	return true;
@@ -224,6 +242,7 @@ export function skipInstance(
 	// Add to skipped
 	frontmatter.skipped_instances.push(date);
 	frontmatter.skipped_instances.sort();
+	frontmatter.active_instances = frontmatter.active_instances.filter((activeDate) => activeDate !== date);
 	frontmatter.dateModified = new Date().toISOString();
 
 	return true;
@@ -246,6 +265,10 @@ export function uncompleteInstance(
 	}
 
 	frontmatter.complete_instances.splice(index, 1);
+	if (!frontmatter.active_instances.includes(date)) {
+		frontmatter.active_instances.push(date);
+		frontmatter.active_instances.sort();
+	}
 	frontmatter.dateModified = new Date().toISOString();
 
 	return true;
@@ -403,7 +426,8 @@ function getDaysUntilNext(frontmatter: TaskFrontmatter, today: string = getToday
  * Get date offset by N days
  */
 function getDateOffset(dateStr: string, days: number): string {
-	const date = new Date(dateStr);
+	const [year, month, day] = dateStr.split('-').map(Number);
+	const date = new Date(year, month - 1, day);
 	date.setDate(date.getDate() + days);
 	return formatLocalDate(date);
 }

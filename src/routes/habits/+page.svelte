@@ -12,7 +12,7 @@
 		getCompletionColor,
 		type ViewTask
 	} from '$lib/services/ViewService';
-	import { getTodayDate, formatLocalDate } from '$lib/domain/task';
+	import { getTodayDate, getOffsetDate, formatLocalDate } from '$lib/domain/task';
 	import HabitRow from '$lib/components/HabitRow.svelte';
 	import IconChevronRight from '~icons/lucide/chevron-right';
 
@@ -28,7 +28,10 @@
 		initializeMarkdownStore();
 	});
 
-	const today = getTodayDate();
+	// Day the rows log against. Yesterday exists for backfill ("last night's cigs");
+	// resolved at render so it never goes stale past midnight.
+	let logDay = $state<'today' | 'yesterday'>('today');
+	const today = $derived(logDay === 'yesterday' ? getOffsetDate(-1) : getTodayDate());
 
 	// All habit ViewTasks, deduplicated by filename (one per habit file)
 	const allHabits = $derived(deduplicateByFilename(filterHabits(markdownStore.viewTasks)));
@@ -125,7 +128,18 @@
 		<section class="mb-6">
 			<h2 class="section-header text-lg font-semibold mb-3 flex items-center gap-2">
 				<span class="w-2 h-2 rounded-full" style="background-color: rgb(var(--color-primary-500))"></span>
-				Today
+				<button
+					type="button"
+					class="day-toggle"
+					class:active={logDay === 'today'}
+					onclick={() => (logDay = 'today')}
+				>Today</button>
+				<button
+					type="button"
+					class="day-toggle"
+					class:active={logDay === 'yesterday'}
+					onclick={() => (logDay = 'yesterday')}
+				>Yesterday</button>
 				{#if allHabits.length > 0}
 					<span class="text-sm font-normal opacity-70">
 						({allHabits.filter(h => isCompletedToday(h)).length}/{allHabits.length})
@@ -136,7 +150,7 @@
 			{#if allHabits.length > 0}
 				<div class="flex flex-col gap-2">
 					{#each allHabits as habit (habit.filename)}
-						<HabitRow {habit} />
+						<HabitRow {habit} date={today} />
 					{/each}
 				</div>
 			{:else}
@@ -237,6 +251,22 @@
 
 
 <style>
+	.day-toggle {
+		font: inherit;
+		background: none;
+		border: none;
+		padding: 0 0.15rem;
+		cursor: pointer;
+		opacity: 0.45;
+	}
+
+	.day-toggle.active {
+		opacity: 1;
+		text-decoration: underline;
+		text-decoration-color: rgb(var(--color-primary-500));
+		text-underline-offset: 0.25em;
+	}
+
 	.stats-toggle {
 		display: flex;
 		align-items: center;

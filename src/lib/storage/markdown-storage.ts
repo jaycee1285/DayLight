@@ -45,8 +45,22 @@ export interface GroupedTaskFilesResult {
 	now: Array<{ filename: string; content: string }>;
 	past: Array<{ filename: string; content: string }>;
 	upcoming: Array<{ filename: string; content: string }>;
+	/** Hot Wrapped: in-file date within 30 days, recurring, or habit. Loads before the tail. */
 	wrapped: Array<{ filename: string; content: string }>;
+	/** Cold Wrapped: no in-file date within 30 days. Loaded last. Absent from older binaries. */
+	wrapped_cold?: Array<{ filename: string; content: string }>;
 	errors: Array<{ filename: string; message: string }>;
+	/** What the time-bucketed index did on this load (see traverse/task-index.md). */
+	index?: {
+		path: string;
+		total: number;
+		reparsed: number;
+		cached: number;
+		hot: number;
+		buckets: Record<string, number>;
+		written: boolean;
+		error: string | null;
+	};
 }
 
 /**

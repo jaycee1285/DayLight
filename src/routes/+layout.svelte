@@ -36,7 +36,8 @@
 		addRecurringTask as addMarkdownRecurringTask,
 		logTime as logMarkdownTime
 	} from '$lib/stores/markdown-store.svelte';
-	import { setDataPathOverride } from '$lib/storage/storage';
+	import { getDataPath, setDataPathOverride } from '$lib/storage/storage';
+	import { BASE16_ACTIVE, refreshActiveTheme } from '$lib/base16-theme';
 	import { parseShortcodes } from '$lib/shortcode/parser';
 	import { getTodayDate, getOffsetDate, formatLocalDate } from '$lib/domain/task';
 	import {
@@ -330,6 +331,34 @@
 	function setThemeAttributes(theme: string) {
 		applyThemeAttributes(theme);
 	}
+
+	// "Follow synced theme": re-read themes/active.json whenever DayLight comes back to the
+	// foreground, so a theme picked in Fokus lands without re-selecting it here (a <select>
+	// doesn't fire change for the already-selected option). Repaints only on a real change.
+	$effect(() => {
+		const followSynced = () => {
+			if (document.visibilityState !== 'visible') return;
+			let pref: string | null = null;
+			try {
+				pref = localStorage.getItem('daylight-theme');
+			} catch {
+				return;
+			}
+			if (pref !== BASE16_ACTIVE) return;
+			getDataPath()
+				.then((path) => refreshActiveTheme(path))
+				.then(async (changed) => {
+					if (changed) await applyTheme(BASE16_ACTIVE);
+				})
+				.catch(() => {});
+		};
+		document.addEventListener('visibilitychange', followSynced);
+		window.addEventListener('focus', followSynced);
+		return () => {
+			document.removeEventListener('visibilitychange', followSynced);
+			window.removeEventListener('focus', followSynced);
+		};
+	});
 
 	async function applyTheme(preference: string) {
 		themePreference = preference;
@@ -1038,15 +1067,28 @@
 		const parsed = parseShortcodes(taskInput);
 		const dateStr = formatLocalDate(taskScheduledDate);
 		const projects = parsed.project ? [parsed.project] : [];
-		const taskStatus = taskScheduleMode === 'float' ? 'float' : 'open';
+		const isFloat = parsed.float || taskScheduleMode === 'float';
+		const taskStatus = isFloat ? 'float' : 'open';
+
+		// A repeat typed as a shortcode (@d, @wMWF, @every3d…) wins over the pickers.
+		if (parsed.recurrence) {
+			await addMarkdownRecurringTask(parsed.title || taskInput.trim(), parsed.recurrence, {
+				tags: parsed.tags,
+				projects
+			});
+			closeModal();
+			return;
+		}
 
 		if (recurrenceType === 'none') {
-			// Regular one-time task
+			// Regular one-time task. A typed date (@tom, @fri, @3d, @d11-20) wins over the
+			// picker; float keeps a typed date but never invents one from the picker.
+			const scheduled = parsed.scheduled ?? (isFloat ? undefined : dateStr);
 			await addMarkdownTask(parsed.title || taskInput.trim(), {
 				tags: parsed.tags,
-				contexts: parsed.contexts,
 				projects,
-				scheduled: taskScheduleMode === 'float' ? undefined : dateStr,
+				scheduled,
+				due: parsed.due ?? undefined,
 				status: taskStatus
 			});
 		} else if (recurrenceType === 'daily') {
@@ -1054,7 +1096,6 @@
 			const recurrence = createDailyRecurrence(dateStr);
 			await addMarkdownRecurringTask(parsed.title || taskInput.trim(), recurrence, {
 				tags: parsed.tags,
-				contexts: parsed.contexts,
 				projects
 			});
 		} else if (recurrenceType === 'weekly' && weeklyDays.length > 0) {
@@ -1062,7 +1103,6 @@
 			const recurrence = createWeeklyRecurrence(dateStr, weeklyDays);
 			await addMarkdownRecurringTask(parsed.title || taskInput.trim(), recurrence, {
 				tags: parsed.tags,
-				contexts: parsed.contexts,
 				projects
 			});
 		} else if (recurrenceType === 'monthly') {
@@ -1070,14 +1110,12 @@
 			const recurrence = createMonthlyRecurrence(dateStr, monthlyDay);
 			await addMarkdownRecurringTask(parsed.title || taskInput.trim(), recurrence, {
 				tags: parsed.tags,
-				contexts: parsed.contexts,
 				projects
 			});
 		} else if (recurrenceType === 'custom' && customRecurrence) {
 			// Custom recurrence from editor
 			await addMarkdownRecurringTask(parsed.title || taskInput.trim(), customRecurrence, {
 				tags: parsed.tags,
-				contexts: parsed.contexts,
 				projects
 			});
 		}
@@ -1202,6 +1240,16 @@
 					const savedTheme = localStorage.getItem('daylight-theme');
 					if (savedTheme) {
 						applyTheme(savedTheme);
+						// "Follow synced theme": pick up whatever Fokus last published, then
+						// re-apply so the cached CSS + data-mode match the file.
+						if (savedTheme === BASE16_ACTIVE) {
+							getDataPath()
+								.then((path) => refreshActiveTheme(path))
+								.then(async (changed) => {
+									if (changed) await applyTheme(savedTheme);
+								})
+								.catch(() => {});
+						}
 					} else {
 						// No saved preference — detect system theme
 						applyTheme('system');

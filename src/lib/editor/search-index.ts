@@ -230,7 +230,8 @@ async function walkMarkdownFiles(basePath: string, relativePath = '', progress =
 			const content = await readTextFile(entryFullPath);
 			const parsed = parseMarkdown(content);
 			const body = stripMarkdown(parsed?.body ?? content).slice(0, MAX_INDEXED_BODY_CHARS);
-			const title = parsed?.frontmatter?.title?.trim() || entry.name.replace(/\.md$/i, '');
+			// The filename is the title (no `title` field exists in DayLight frontmatter).
+			const title = entry.name.replace(/\.md$/i, '');
 			const source = entryRelative.startsWith('Tasks/') ? 'task' : 'note';
 			const doc: SearchDoc = {
 				id: entryRelative,

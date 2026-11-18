@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { getTodayDate, getOffsetDate } from '$lib/domain/task';
 	import type { ViewTask } from '$lib/services/ViewService';
 	import {
@@ -54,8 +55,10 @@
 
 	// Adjust position to stay within viewport
 	let menuElement: HTMLDivElement | null = $state(null);
-	let adjustedX = $state(x);
-	let adjustedY = $state(y);
+	// Seeded once from the open position; the effect below clamps it into the viewport.
+	// (The menu is mounted fresh per open, so later x/y changes don't apply.)
+	let adjustedX = $state(untrack(() => x));
+	let adjustedY = $state(untrack(() => y));
 
 	// Position the menu within viewport
 	$effect(() => {

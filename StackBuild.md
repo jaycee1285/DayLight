@@ -74,19 +74,15 @@ keytool -genkey -v -keystore debug.keystore -alias androiddebugkey \
   -storepass android -keypass android -dname "CN=Debug"
 ```
 
-**Sign APK:**
+**Build and sign APK:**
 ```bash
-# Find latest build-tools, or use release-apk.sh which does this automatically
-BUILD_TOOLS=$(ls ~/.local/share/android-sdk/build-tools/ | sort -V | tail -1)
-~/.local/share/android-sdk/build-tools/$BUILD_TOOLS/apksigner sign \
-  --ks debug.keystore --ks-pass pass:android \
-  --out DayLight.apk \
-  src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk
+# Resolves the shared Nix SDK and signs the universal release APK.
+./release-apk.sh
 ```
 
 **Install:**
 ```bash
-adb install -r daylight-signed.apk
+adb install -r DayLight.apk
 ```
 
 - **Last Android build:** Not recorded (signing doc exists, builds confirmed working)

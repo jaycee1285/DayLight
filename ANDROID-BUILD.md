@@ -26,13 +26,13 @@ keytool -genkey -v -keystore debug.keystore -alias androiddebugkey -keyalg RSA -
 ## Sign APK
 
 ```bash
-
+./release-apk.sh
 ```
 
 ## Install
 
 ```bash
-adb install -r daylight-signed.apk
+adb install -r DayLight.apk
 ```
 
 ## Development (auto-signs with debug key)
@@ -40,4 +40,3 @@ adb install -r daylight-signed.apk
 ```bash
 bun run tauri android dev
 ```
-~/.local/share/android-sdk/build-tools/34.0.0/apksigner sign --ks debug.keystore --ks-pass pass:android --out daylight-signed.apk src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk

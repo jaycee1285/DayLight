@@ -156,7 +156,9 @@ let initError = $state<string | null>(null);
 	// contenteditable does — so .main-content (the page) owns the scroll and the
 	// textarea fills naturally instead of needing a hardcoded viewport height.
 	// The min-height:50vh floor (milkdown's value) covers empty/short files.
-	function autogrow(node: HTMLTextAreaElement) {
+	// `value` is unused directly: passing it as the action parameter is what makes Svelte
+	// call `update` when the bound text changes from outside.
+	function autogrow(node: HTMLTextAreaElement, _value?: string) {
 		const resize = () => {
 			node.style.height = 'auto';
 			node.style.height = `${node.scrollHeight}px`;
@@ -557,10 +559,14 @@ function useEditorFolder() {
 			{/if}
 			<!-- Recent files popup -->
 			{#if showRecentFiles}
-				<!-- svelte-ignore a11y_no_static_element_interactions -->
-				<div class="recent-popup-overlay" onclick={() => (showRecentFiles = false)}>
-					<!-- svelte-ignore a11y_no_static_element_interactions -->
-					<div class="recent-popup" onclick={(e) => e.stopPropagation()}>
+				<div class="recent-popup-overlay"
+					role="button"
+					tabindex="-1"
+					aria-label="Close"
+					onclick={() => (showRecentFiles = false)}
+					onkeydown={(e) => { if (e.key === 'Escape') showRecentFiles = false; }}
+				>
+					<div class="recent-popup" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
 						{#each recentFiles.slice(0, 3) as filePath}
 							{@const rel = recentFileRelativePath(filePath)}
 							{#if rel}
@@ -659,17 +665,30 @@ function useEditorFolder() {
 
 		<!-- Swipe-up hint bar (visible when toolbar hidden) -->
 		{#if !showToolbar}
-			<div class="toolbar-hint" onclick={() => (showToolbar = true)} role="button" tabindex="-1">
+			<div
+				class="toolbar-hint"
+				onclick={() => (showToolbar = true)}
+				onkeydown={(e) => {
+					if (e.key === 'Enter' || e.key === ' ') showToolbar = true;
+				}}
+				role="button"
+				tabindex="-1"
+				aria-label="Show toolbar"
+			>
 				<div class="toolbar-hint-pill"></div>
 			</div>
 		{/if}
 
 		<!-- Command drawer (swipe-in from right / Ctrl+M) -->
 		{#if showCommandDrawer}
-			<!-- svelte-ignore a11y_no_static_element_interactions -->
-			<div class="command-drawer-overlay" onclick={() => (showCommandDrawer = false)}>
-				<!-- svelte-ignore a11y_no_static_element_interactions -->
-				<div class="command-drawer" onclick={(e) => e.stopPropagation()}>
+			<div class="command-drawer-overlay"
+				role="button"
+				tabindex="-1"
+				aria-label="Close"
+				onclick={() => (showCommandDrawer = false)}
+				onkeydown={(e) => { if (e.key === 'Escape') showCommandDrawer = false; }}
+			>
+				<div class="command-drawer" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
 					<div class="command-drawer-header">
 						<span class="command-drawer-title">{currentFileName.replace(/\.md$/, '')}</span>
 						<button type="button" class="header-btn" onclick={() => (showCommandDrawer = false)} aria-label="Close">
