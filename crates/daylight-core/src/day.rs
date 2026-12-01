@@ -49,6 +49,10 @@ pub struct TaskRow {
     pub effective_date: Option<NaiveDate>,
     /// The document's deadline, for "by MM-DD" markers (day-tui, 2026-11-28).
     pub due: Option<NaiveDate>,
+    /// The document's rule in the crate dialect, for edit forms (2026-12-01).
+    pub recurrence: Option<String>,
+    /// Someday (`status: float`), for edit forms.
+    pub floating: bool,
     pub completion_date: NaiveDate,
     pub is_recurring: bool,
     pub is_moved: bool,
@@ -280,6 +284,8 @@ impl TaskData {
             group,
             effective_date: effective,
             due: self.due,
+            recurrence: self.rule.as_ref().map(|rule| rule.to_rrule()),
+            floating: self.status == Status::Float,
             completion_date: instance.unwrap_or(day),
             is_recurring: self.rule.is_some(),
             is_moved: instance.is_some_and(|date| self.moves.contains_key(&date)),

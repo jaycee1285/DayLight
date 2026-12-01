@@ -657,7 +657,7 @@ fn input_error(message: impl Into<String>) -> Value {
 }
 
 fn row(row: &TaskRow) -> Value {
-    json!({"id":row.id.document_id,"instance_date":row.id.instance_date.map(|day|day.to_string()),"filename":row.filename,"title":row.title,"group":format!("{:?}",row.group),"effective_date":row.effective_date.map(|day|day.to_string()),"due":row.due.map(|day|day.to_string()),"completion_date":row.completion_date.to_string(),"recurring":row.is_recurring,"moved":row.is_moved,"completed":row.completed_on_day,"minutes":row.minutes_on_day,"tags":row.tags,"contexts":row.contexts,"projects":row.projects})
+    json!({"id":row.id.document_id,"instance_date":row.id.instance_date.map(|day|day.to_string()),"filename":row.filename,"title":row.title,"group":format!("{:?}",row.group),"effective_date":row.effective_date.map(|day|day.to_string()),"due":row.due.map(|day|day.to_string()),"recurrence":row.recurrence,"floating":row.floating,"completion_date":row.completion_date.to_string(),"recurring":row.is_recurring,"moved":row.is_moved,"completed":row.completed_on_day,"minutes":row.minutes_on_day,"tags":row.tags,"contexts":row.contexts,"projects":row.projects})
 }
 fn info(info: &DocumentInfo) -> Value {
     json!({"id":info.logical_id,"filename":info.filename,"revision":info.revision,"state":format!("{:?}",info.state),"fingerprint":info.fingerprint.to_string(),"undo_id":info.undo_id,"commit_error":info.commit_error.as_ref().map(commit_error)})
