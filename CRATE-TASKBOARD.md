@@ -297,3 +297,10 @@ John said "Would be useful". Before the live write, a backup was taken at `~/Day
   4. day-tui gets the same picker for free (`suggest.rs`).
   
   Answer the four design questions with John first.
+
+**Release v0.2.0, 2026-12-01 (John: "Smoke clears"; parity confirmed against both boards)**
+
+- `crate-switch` was fast-forwarded into `main` at `7e9b4d7` and pushed. GitHub release `v0.2.0`: `daylight-v0.2.0-linux-x86_64.tar.xz`, `sha256-4t1e0RgCMCZTFlMIwQFj0UC9T9Tno5xl7C4CuinmuHQ=`.
+- `flake.nix` `cargoHash` was refreshed for the crate path dependencies. The release script needs the devShell, which provides `patchelf`: `nix develop -c ./release.sh`.
+- In `~/repos/config` (uncommitted, John's to rebuild): `tauri.nix` now points `daylight` at v0.2.0, and `day-tui` is a `git+file` flake input listed in `home/cli-tools.nix`. The Zed toplevel evaluates.
+- v0.1.0 stays on GitHub as a fallback. It reads `## MM-DD` context headings, so it no longer sees migrated entries.
