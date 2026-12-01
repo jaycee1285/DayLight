@@ -1,0 +1,21 @@
+{
+  "directory": "/home/john/syncthing/themes",
+  "files": 156,
+  "passed": 156,
+  "failed": [],
+  "mode_policy": "Explicit light fallback supplied only where file mode/variant missing; source declarations win",
+  "writes": "none",
+  "source_revision": "source-sha256:9eef3e98bd200d71fae6bc09de0f7f8f088158bfd7297e9b80651e70f0547ec8",
+  "date": "2026-11-26",
+  "core_tests_passed": 193,
+  "rust_bridge_protocol_tests_passed": 3,
+  "checks": [
+    "core filesystem feature tests",
+    "bridge tests",
+    "core/bridge all-target Clippy warnings denied",
+    "cargo fmt",
+    "core no-default-features check",
+    "read-only synthetic theme probe"
+  ],
+  "accepted_apk_unchanged": true
+}

@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "Synthetic Active",
+  "file": null,
+  "mode": "light",
+  "updatedAt": "2026-01-01T00:00:00Z",
+  "setBy": "fixture",
+  "wallpaper": null,
+  "colors": {
+    "variant": "dark",
+    "background": "#000000",
+    "foreground": "#ffffff",
+    "surface": "#111111",
+    "surfaceVariant": "#222222",
+    "accent": "#ffff00",
+    "base04": "#999999",
+    "base08": "#ff8888",
+    "base09": "#d07020",
+    "base0b": "#50a060",
+    "base0d": "#6080d0"
+  }
+}

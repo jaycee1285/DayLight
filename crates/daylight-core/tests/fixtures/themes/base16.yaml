@@ -1,0 +1,21 @@
+system: base16
+name: Synthetic Paper
+variant: light
+accent: '#252525'
+palette:
+  base00: '101010'
+  base01: '#202020'
+  base02: '303030'
+  base03: '555555'
+  base04: '777777'
+  base05: 'eeeeee'
+  base06: 'f0f0f0'
+  base07: 'ffffff'
+  base08: 'd03040'
+  base09: 'd07020'
+  base0A: 'e0c040'
+  base0b: '50a060'
+  base0C: '40a0b0'
+  base0D: '6080d0'
+  base0e: 'b070c0'
+  base0F: '806050'

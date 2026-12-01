@@ -1,0 +1,13 @@
+[package]
+name = "daylight-protocol"
+version = "0.1.0"
+edition = "2024"
+description = "Versioned JSON request/response protocol over daylight-core, shared by every client (Tauri, DayMob JNI, day-tui)"
+publish = false
+
+[dependencies]
+daylight-core = { path = "../daylight-core" }
+# Range, not an exact pin: each client's own lockfile fixes the version (DayMob's
+# bridge stays at its pinned 1.0.154; the Tauri app resolves its existing one).
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
