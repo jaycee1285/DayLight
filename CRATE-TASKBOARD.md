@@ -275,3 +275,25 @@ Habit create/settings now include unit and 1–7 weekly target from the existing
 Built phone candidate `dev.daymob` **0.3-capture-habits (3)**, 11378955 bytes, SHA-256 `252f8e38193ff4ec45360fc9f251d7e5a7966ef60482e9bb3998aa89decaa2ec`, native `source-sha256:83257cbd48d3bc0310faf10cc97de61a343f19f0fb2062cd9943bfdae690959e`. Kotlin recompiled. Signature matches accepted v2; v2 signing, both native libraries' 16 KB ELF/ZIP alignment, zipalign, format checks, warnings-denied core/bridge Clippy and portable core compilation pass. The stale local-config lock is resolved in DayMob's own lockfile; root nixpkgs/rust-overlay and shared SDK path stay unchanged. No SDK composition or dependency additions. Latest synthetic JVM timings: 1,001 files cold 256 ms, known reuse 3 ms/zero lists, projection 87 ms, load/complete/save/undo 3 ms. These are host numbers; phone blanks remain.
 
 Source review: **ship at bounded source-only scope**, no material source blockers; actual native visual/ergonomic acceptance is pending. The two-sheet SVG/PNG is a proposal, not a native render. Source/receipt/smoke docs and APK are delivered at `~/repos/DayMob` and `~/syncthing/DayMob`; staged/project/synced APK hashes match. All 15 existing synthetic Tasks/recovery files are byte-unchanged after delivery. No live task vault, device/ADB/logcat/emulator, old-client modification, commit/push or Page invocation.
+
+**Vault: `context.md` migrated (C12 closed), 2026-12-01**
+
+John said "Would be useful". Before the live write, a backup was taken at `~/DayLight-backup-2026-11-28/context-12-01/`, and the migration was rehearsed on a copy, where only headings changed. Then it ran live. 11 `## MM-DD` headings became `## 2026-MM-DD`; every date was on or before 12-01, so the year rule gave 2026 to all of them. The live result is byte-identical to the rehearsal. The recovery copy is in `~/syncthing/DayLight/.daylight-recovery/`, pruned after 7 days.
+
+**Rainy day: dependencies and nested tasks (John, 2026-12-01: "hugely useful … I really don't think it's super difficult")**
+
+- What exists: `TASKBOARD-BlockedByTasks.md` (commit `a3e1e11`, 2026-03-01; removed in `5f93ec0`) planned `parentId` + `blockedBy: string[]`, using filenames. Its open design questions:
+  - Does completing a parent complete the children?
+  - Can recurring tasks have children?
+  - Is deleting a parent a cascade, or does it orphan the children?
+  - How are cycles prevented?
+  - What does a phone picker look like?
+- `parentId` is still in the TS `Task` domain and selectors (top-level filters, `subTasksForParent`), but nothing ever wrote it or showed it. 0 vault files have `parentId`, `blockedBy`, or `[[` links. The crate switch did not remove any display. There was nothing to remove.
+- The crate already keeps unknown keys, so John can hand-write `parentId:` / `blockedBy:` today without losing them. Nothing reads them yet.
+- Cheapest path when picked up:
+  1. In the crate, parse both keys into `TaskRow` (`parent`, `blocked_by`) plus `blocked: bool` against today's completions.
+  2. Add a protocol `edit` field for each (Keep/Set/Clear).
+  3. Svelte: indent the children under the parent row and dim blocked rows. The "Blocked by…" and "Child of…" pickers reuse the existing title-suggestion list.
+  4. day-tui gets the same picker for free (`suggest.rs`).
+  
+  Answer the four design questions with John first.

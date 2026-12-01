@@ -69,3 +69,6 @@ scratchpad.md
 
 # Shared crates build output (option B, 2026-11-28)
 crates/*/target/
+
+# Session handoffs stay local
+*handoff*.md
