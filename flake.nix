@@ -114,6 +114,25 @@
           '';
         };
 
+        # Terminal client. Only crates/ goes into the build, so app/UI edits
+        # don't rebuild it. `nix build .#day-tui`, `nix run .#day-tui`.
+        packages.day-tui = pkgs.rustPlatform.buildRustPackage {
+          pname = "day-tui";
+          version = "0.1.0";
+          src = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [
+              ./crates/daylight-core
+              ./crates/daylight-protocol
+              ./crates/day-tui
+            ];
+          };
+          cargoRoot = "crates/day-tui";
+          buildAndTestSubdir = "crates/day-tui";
+          cargoLock.lockFile = ./crates/day-tui/Cargo.lock;
+          meta.mainProgram = "day-tui";
+        };
+
         devShells.default = pkgs.mkShell {
           inherit buildInputs nativeBuildInputs;
 

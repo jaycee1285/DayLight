@@ -1,11 +1,11 @@
 # day-tui TASKBOARD
 
-Terminal client for the DayLight vault. Parts A and B done 2026-11-28; committed on `day-tui-v1` (not pushed).
+Terminal client for the DayLight vault. Lives in the DayLight repo at `crates/day-tui` since 2026-12-01 (history kept via `git subtree add`; the old `~/repos/daylight-tui` checkout is retired).
 
 ## Caret editing and nix package (2026-12-01)
 
 - Text fields (task Title/Labels, habit Title/Unit, context `c`) have a movable caret: ←/→, Home/End, Backspace, Delete, typing inserts at the caret. `src/field.rs`; the char under the caret is highlighted, `_` marks the end. Caret resets to the end on any focus change or suggestion pick. 7 new tests (70 total).
-- `nix build path:/home/john/repos/daylight-tui` builds `result/bin/day-tui` (tests run in the build). The flake input `daylight` is `git+file:///home/john/repos/DayLight` (committed files only, HEAD), copied next to this repo so the `../DayLight/crates` path dependencies resolve. After new crate commits: `nix flake update daylight`. Pattern from `~/repos/config/tauri.nix` (`rustPlatform.buildRustPackage` + `cargoLock.lockFile`).
+- `nix build ~/repos/DayLight#day-tui` builds `result/bin/day-tui` (tests run in the build). Only `crates/` is in its build source. (Before the move this was its own flake with DayLight as a `git+file` input.)
 - John, 2026-12-01: "Smoke clears." Then added: the focused field label is underlined (task and habit forms; the log dialog underlines Minutes and Day), 71 tests. Word-jump (Ctrl+←/→) is nice-to-have, not required.
 - John declined (2026-12-01): notes on logged time; due/time/priority fields ("set for" covers due). Planner not needed for now.
 
@@ -57,11 +57,12 @@ Terminal client for the DayLight vault. Parts A and B done 2026-11-28; committed
 ## Run
 
 ```
-nix develop path:/home/john/repos/daylight-tui -c cargo run --release --manifest-path /home/john/repos/daylight-tui/Cargo.toml -- --vault <dir>
+nix run ~/repos/DayLight#day-tui -- --vault <dir>
+nix develop ~/repos/DayLight -c cargo run --release --manifest-path ~/repos/DayLight/crates/day-tui/Cargo.toml -- --vault <dir>
 ```
 `nix develop` keeps your current directory, so without `--manifest-path` cargo can't find the project (John hit this from `~`, 2026-11-29).
 Vault: `--vault`, else `$DAYLIGHT_TASKS_DIR`, else `~/syncthing/DayLight/Tasks`. First-paint cache: `~/.cache/daylight-tui/first-paint.json`
-(`$XDG_CACHE_HOME` honoured). Test/lint: `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` (all through `nix develop path:...`).
+(`$XDG_CACHE_HOME` honoured). Test/lint: `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` (all through `nix develop ~/repos/DayLight -c ... --manifest-path crates/day-tui/Cargo.toml`).
 Part A was never run interactively against the live vault; the 10 tests use temp-dir fixtures only.
 
 ## State (part A)

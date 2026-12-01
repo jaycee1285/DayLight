@@ -164,7 +164,7 @@ John handed over the whole switch. One JSON protocol serves every client (Tauri 
 
 Out of scope for B, staying TypeScript for now: the editor's non-task files and `.ferrite` state, the search index, the conflicts page, and calendar/Google cache. Reports stay a read-only TypeScript calculation over `timeEntries`.
 
-**day-tui at `~/repos/daylight-tui` (started 2026-11-28; see its TASKBOARD.md)**
+**day-tui at `crates/day-tui` (started 2026-11-28 as `~/repos/daylight-tui`, moved in 2026-12-01; see its TASKBOARD.md)**
 
 - Stack: Rust, ratatui 0.30, crossterm 0.29, notify. It has a direct path dependency on `daylight-core` and `daylight-protocol` and calls `dispatch` with protocol-1 JSON, so it shares the app's contract with no domain logic of its own.
 - Behaviour:

@@ -232,5 +232,5 @@ same-date `timeEntries`; `note:` stays bare; the 228 stale habit instances are n
 `(1).md` file is a fork to show, not to merge (merging is the cleanup skill's job); don't add
 notifications, streaks, or auto-expiry of Past — Past is the point.
 
-Where to put it: `~/repos/daylight-tui/` (this directory). Record what you built in a
+Where to put it: `~/repos/daylight-tui/` (this directory; now `crates/day-tui` in DayLight). Record what you built in a
 `traverse/` note here and add a line to the REGISTER under "Also shipped".

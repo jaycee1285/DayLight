@@ -11,8 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 # The engine owns parsing, grouping, completion, minutes and every write.
-daylight-core = { path = "../DayLight/crates/daylight-core", features = ["filesystem"] }
-daylight-protocol = { path = "../DayLight/crates/daylight-protocol" }
+daylight-core = { path = "../daylight-core", features = ["filesystem"] }
+daylight-protocol = { path = "../daylight-protocol" }
 ratatui = "0.30"
 crossterm = "0.29"
 serde_json = "1"

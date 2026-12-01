@@ -1,5 +1,0 @@
-target/
-result
-
-# Session handoffs stay local
-*handoff*.md
