@@ -50,7 +50,7 @@
 
         bunDeps = pkgs.stdenvNoCC.mkDerivation {
           pname = "daylight-bun-deps";
-          version = "0.1.0";
+          version = "0.2.0";
           src = ./.;
           nativeBuildInputs = [ pkgs.bun pkgs.cacert ];
           buildPhase = ''
@@ -74,9 +74,9 @@
 
         packages.default = pkgs.rustPlatform.buildRustPackage {
           pname = "daylight";
-          version = "0.1.0";
+          version = "0.2.0";
           src = ./.;
-          cargoHash = "sha256-7cH1KESU+ibSKZcrYmgKQCPgK2VTSTbjv+V1Qw7hIGw=";
+          cargoHash = "sha256-gQiQHBA5rSJdA9qH9YQOHv6eoa2Hl4VeRYUpy4zmlMs=";
 
           cargoRoot = "src-tauri";
           buildAndTestSubdir = "src-tauri";
