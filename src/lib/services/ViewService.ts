@@ -14,8 +14,7 @@ import {
 	getTaskDateGroup,
 	calculateUrgencyScore,
 	isActiveToday,
-	hasPastUncompletedInstances,
-	processRecurringInstances
+	hasPastUncompletedInstances
 } from './RecurringInstanceService';
 import { formatLocalDate, getTodayDate } from '$lib/domain/task';
 
@@ -292,35 +291,6 @@ export function sortByScheduledDate(tasks: ViewTask[]): ViewTask[] {
 		const dateB = b.frontmatter.scheduled || '9999-12-31';
 		return dateA.localeCompare(dateB);
 	});
-}
-
-/**
- * Get grouped and sorted view for the default task list
- */
-export function getDefaultTaskListView(
-	files: Map<string, { frontmatter: TaskFrontmatter; body: string }>,
-	today: string = getTodayDate()
-): GroupedView {
-	// Process recurring instances first
-	const frontmatterMap = new Map<string, TaskFrontmatter>();
-	for (const [filename, { frontmatter }] of files) {
-		frontmatterMap.set(filename, frontmatter);
-	}
-	processRecurringInstances(frontmatterMap, undefined, today);
-
-	// Create view tasks
-	const tasks = createViewTasks(files, today);
-
-	// Group by date group
-	const grouped = groupTasksByDateGroup(tasks);
-
-	// Sort each group by urgency (descending)
-	grouped.past = sortByUrgency(grouped.past);
-	grouped.now = sortByUrgency(grouped.now);
-	grouped.upcoming = sortByUrgency(grouped.upcoming);
-	grouped.wrapped = sortByUrgency(grouped.wrapped);
-
-	return grouped;
 }
 
 /**

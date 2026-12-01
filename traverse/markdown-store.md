@@ -5,7 +5,7 @@ authority:
   - task-file-state
   - task-crud
 mutates:
-  - filesystem
+  - filesystem (only via the Rust engine, core_call; since 2026-11-28)
 observes: []
 persists_to:
   - filesystem (~/Sync/JMC/TaskNotes/Tasks/*.md)
@@ -19,6 +19,19 @@ entrypoints:
 ---
 
 # Markdown Store
+
+> **2026-11-28: writes and projections moved to the Rust engine (option B).** This
+> section supersedes conflicting text below.
+> - **Writes.** Every task/habit mutation calls `$lib/core/client.ts`. That goes through the Tauri `core_call`, then `daylight-protocol`, then `daylight-core`.
+>   - The engine makes targeted YAML patches that keep unknown keys, comments and body bytes.
+>   - Saves are exact-byte fresh, with a verified backup in `Tasks/.daylight-recovery` (pruned after 7 days) and a readback.
+>   - Semantic commands re-apply once on newer bytes after an external edit. Editor saves (`saveTaskRaw` → `replace_raw`) never overwrite a newer file.
+>   - After a save the store parses the returned bytes for display only. TypeScript never serializes or writes a task file.
+> - **Recurrence.** `maintain_today` runs on load and at midnight, and replaces the old write-every-changed-file pass. It covers today only, with no backlog, and never touches done/cancelled/float work.
+> - **Projections.** `groupedView`, the habit states/stats (`habitProjection`) and `dayTotalMinutes` come from the engine `snapshot`. TypeScript grouping is a first-paint fallback only.
+> - **Errors.** Failed saves set `markdownStore.saveError`, which the layout shows as a dismissible banner.
+> - **Removed APIs.** `updateTask`/`updateTaskWithBody` are gone. Use `editTaskDetails`, `scheduleTask`, `editHabitSettings` or `saveTaskRaw`. `skipTaskInstance` is gone too; it had no UI.
+> - **context.md** goes through the Tauri `context_call` command, backed by `daylight_core::context`.
 
 ## Purpose
 Central persistence store for task markdown files. Reads/writes YAML-frontmattered `.md` files. Provides reactive `$state` Map of all task files. Used by today-bases, calendar, habits, and editor (for task-file saves).

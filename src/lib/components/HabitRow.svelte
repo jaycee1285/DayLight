@@ -6,7 +6,7 @@
 		markTaskIncomplete,
 		logHabitEntry
 	} from '$lib/stores/markdown-store.svelte';
-	import { isHabitCompletedOnDate } from '$lib/services/ViewService';
+	import { markdownStore } from '$lib/stores/markdown-store.svelte';
 	import HabitContextMenu from './HabitContextMenu.svelte';
 	import HabitEditModal from './HabitEditModal.svelte';
 
@@ -27,7 +27,9 @@
 	const today = $derived(date ?? getTodayDate());
 
 	const habitType = $derived(habit.frontmatter.habit_type || 'check');
-	const completed = $derived(isHabitCompletedOnDate(habit.frontmatter, today));
+	// Engine state for the habits page's log day (B7: no TypeScript fallback).
+	const projected = $derived(markdownStore.habitProjection?.byFilename.get(habit.filename));
+	const completed = $derived(projected?.completed ?? false);
 	const todayValue = $derived.by(() => {
 		const val = habit.frontmatter.habit_entries[today];
 		return val !== undefined ? val : null;

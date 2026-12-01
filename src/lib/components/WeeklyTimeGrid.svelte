@@ -4,7 +4,7 @@
 		getUnplannedTasksForDates,
 		type ViewTask
 	} from '$lib/services/ViewService';
-	import { updateTask } from '$lib/stores/markdown-store.svelte';
+	import { scheduleTask as scheduleTaskOnDay } from '$lib/stores/markdown-store.svelte';
 	import IconPlus from '~icons/lucide/plus';
 	import IconX from '~icons/lucide/x';
 
@@ -73,21 +73,11 @@
 		const filename = e.dataTransfer?.getData('text/plain');
 		if (!filename) return;
 
-		await updateTask(filename, {
-			status: 'open',
-			scheduled: day,
-			startTime: null,
-			plannedDuration: null
-		});
+		await scheduleTaskOnDay(filename, day);
 	}
 
 	async function scheduleTask(filename: string, day: string) {
-		await updateTask(filename, {
-			status: 'open',
-			scheduled: day,
-			startTime: null,
-			plannedDuration: null
-		});
+		await scheduleTaskOnDay(filename, day);
 		pickerDay = null;
 	}
 

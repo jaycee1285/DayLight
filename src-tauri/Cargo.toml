@@ -19,6 +19,10 @@ tauri-plugin-fs = "2"
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Shared domain engine + JSON protocol (option B, 2026-11-28). Path dependencies:
+# one canonical source, no vendored copies (CRATE-TASKBOARD "Keep one crate source").
+daylight-core = { path = "../crates/daylight-core", features = ["filesystem"] }
+daylight-protocol = { path = "../crates/daylight-protocol" }
 serde_yaml = "0.9"
 tokio = { version = "1", features = ["sync", "time"] }
 tiny_http = "0.12"

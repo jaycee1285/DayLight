@@ -30,6 +30,7 @@
 	} from '$lib/stores/app.svelte';
 	import {
 		markdownStore,
+		dismissSaveError,
 		initializeMarkdownStore,
 		refreshRecurringInstances,
 		addTask as addMarkdownTask,
@@ -358,6 +359,21 @@
 			document.removeEventListener('visibilitychange', followSynced);
 			window.removeEventListener('focus', followSynced);
 		};
+	});
+
+	// The vault loads once per session (see markdown-store "Load lifecycle"), so pick up
+	// Syncthing edits when the app returns to the foreground. Background swap: the list
+	// on screen never blanks. Throttled so quick app switches don't re-read the vault.
+	$effect(() => {
+		let lastRefresh = Date.now();
+		const refreshOnForeground = () => {
+			if (document.visibilityState !== 'visible') return;
+			if (Date.now() - lastRefresh < 15_000) return;
+			lastRefresh = Date.now();
+			void initializeMarkdownStore({ force: true });
+		};
+		document.addEventListener('visibilitychange', refreshOnForeground);
+		return () => document.removeEventListener('visibilitychange', refreshOnForeground);
 	});
 
 	async function applyTheme(preference: string) {
@@ -1403,6 +1419,15 @@
 <!-- Add Habit Sheet (shown on /habits route) -->
 <AddHabitSheet open={showAddHabit} onclose={() => showAddHabit = false} />
 
+<!-- Failed save (engine refused or storage error). Below the read-only top band,
+     right-aligned with its dismiss control on the thumb side. -->
+{#if markdownStore.saveError}
+	<div class="save-error fixed right-4 z-50 max-w-sm rounded-lg px-3 py-2 shadow-lg flex items-start gap-2" role="alert">
+		<p class="text-sm flex-1">Not saved: {markdownStore.saveError}</p>
+		<button class="text-sm font-semibold px-2 min-h-[44px]" onclick={dismissSaveError} aria-label="Dismiss save error">OK</button>
+	</div>
+{/if}
+
 <ContextEntrySheet
 	open={showContextEntry}
 	date={markdownStore.selectedDate}
@@ -1744,6 +1769,13 @@
 {/if}
 
 <style>
+	.save-error {
+		top: 50%;
+		transform: translateY(-50%);
+		background-color: rgb(var(--color-error-500));
+		color: rgb(var(--color-on-error, 255 255 255));
+	}
+
 	.fab {
 		background-color: rgb(var(--color-primary-500));
 		color: rgb(var(--color-on-primary));

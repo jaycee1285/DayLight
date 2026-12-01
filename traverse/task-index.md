@@ -22,6 +22,22 @@ entrypoints:
 
 # Task Index
 
+> **Superseded 2026-11-28 (C8).** This page describes the old Tauri index:
+> `src-tauri/src/task_index.rs`, `tasks.rs` / `load_grouped_tasks` and the
+> day-snapshot JSON. All three have been removed. Loading is now the engine's
+> `maintain_today` followed by `documents`, through `core_call`.
+>
+> First paint is now the protocol's `first_paint_save` / `first_paint_load`
+> (`crates/daylight-protocol`). The cache is `first-paint.json` in the app's local
+> data dir, holding the engine's day snapshot plus the raw files behind its
+> working rows. It is keyed by local date and vault, and the stateless load
+> answers before the engine opens.
+>
+> Any client (DayGUI, day-tui) gets the same instant start by passing its own
+> `cache_dir`. TypeScript grouping is gone; groups come only from the engine. The
+> old `.daylight/tasks-index.json` in the vault is no longer read or written and
+> can be deleted. History below is kept for reference.
+
 Added 2026-11-13 (Claude session with John). Design decisions and their reasons live in
 `~/.claude/skills/daylight-system-draft/REGISTER.md` → "Index engine".
 
@@ -74,6 +90,22 @@ parsed last with ~1000 other files, so a quick re-add could fork `Title (1).md`.
 
 - Human smoke test (John, 2026-11-15, laptop `tauri dev`): passed. Old tasks with
   multiple entries surface near-instantly on re-add. Phone APK not yet tested.
+
+## Day snapshot and load-once (2026-11-27)
+John: "the list should never delay." Two changes in `markdown-store.svelte.ts` ("Load
+lifecycle" comment) plus `src-tauri/src/day_snapshot.rs`:
+- **Load once per session.** Every route used to call `initializeMarkdownStore()` on mount
+  and re-read the whole vault, briefly shrinking `taskFiles` to the Now group. That was the
+  habits-on-switch delay. Now later calls are no-ops; `{ force: true }` (pull-to-refresh,
+  app foreground after ≥15 s, in `+layout.svelte`) reloads in the background and swaps once.
+- **First-paint snapshot.** `day-snapshot.json` in the app *local data dir* (device-local,
+  never synced, so phone and desktop don't conflict). It holds parsed `taskFiles` minus
+  Rust's `wrapped_cold`, stamped with local date + tasks dir. On launch it renders at once
+  if both match; otherwise normal cold load. Rewritten 400 ms after any `taskFiles` change.
+- **Staleness rule:** every exported mutation awaits `ready()`, so taps during the
+  background load wait for fresh data instead of saving over a Syncthing-updated file.
+- Long-term home is the crate's persistent first-paint cache (CRATE-TASKBOARD C8/G6).
+- Human receipt, 2026-11-27, phone APK `DayLight-11-27b.apk` (sha256 `5fb5ffc6…4512`). John: "The load is a huge … difference … it survives adding tasks and moving them." Not reported: the Syncthing-edit-on-foreground and post-midnight paths.
 
 ## Not done yet
 - The TS store still parses every file's content (the index saves Rust-side YAML parsing

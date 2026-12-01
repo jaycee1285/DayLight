@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { ViewTask } from '$lib/services/ViewService';
-	import { renameTask, updateTaskWithBody } from '$lib/stores/markdown-store.svelte';
+	import { renameTask, editHabitSettings, markdownStore } from '$lib/stores/markdown-store.svelte';
 	import Sheet from './Sheet.svelte';
 
 	interface Props {
@@ -71,17 +71,18 @@
 			}
 
 			const parsedGoal = isNumerical ? parseFloat(goal) : null;
-			await updateTaskWithBody(
-				currentFilename,
-				{
-					tags: Array.from(new Set(['habit', ...habit.frontmatter.tags.filter((t) => t !== 'task')])),
-					habit_type: habitType,
-					habit_goal: isNumerical ? parsedGoal : null,
-					habit_unit: isNumerical && unit.trim() ? unit.trim() : null,
-					habit_target_days: timesPerWeek < 7 ? timesPerWeek : null
-				},
-				notes
-			);
+			const saved = await editHabitSettings(currentFilename, {
+				kind: habitType,
+				goal: parsedGoal,
+				unit: isNumerical && unit.trim() ? unit.trim() : null,
+				timesPerWeek,
+				body: notes
+			});
+			if (!saved) {
+				saveError = markdownStore.saveError ?? 'Failed to save habit';
+				saving = false;
+				return;
+			}
 
 			onclose();
 		} catch (error) {

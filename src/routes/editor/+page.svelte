@@ -8,7 +8,7 @@
 	import FileBrowser from '$lib/editor/FileBrowser.svelte';
 	import { getDataPath } from '$lib/storage/storage';
 	import { parseMarkdown } from '$lib/storage/frontmatter';
-	import { markdownStore, updateTaskWithBody } from '$lib/stores/markdown-store.svelte';
+	import { markdownStore, saveTaskRaw, reportSaveError } from '$lib/stores/markdown-store.svelte';
 	import IconChevronLeft from '~icons/lucide/chevron-left';
 	import IconSave from '~icons/lucide/save';
 	import IconPlus from '~icons/lucide/plus';
@@ -337,7 +337,8 @@ async function loadBasePath() {
 			originalContent = currentMarkdown;
 			dirty = false;
 		} catch (e) {
-			console.error('Failed to save:', e);
+			// Visible (layout banner); the editor stays dirty so nothing is lost.
+			reportSaveError(e);
 		} finally {
 			saving = false;
 		}
@@ -525,12 +526,14 @@ function useEditorFolder() {
 	async function saveTaskFileIfManaged(): Promise<boolean> {
 		const filename = getFilename(currentFilePath);
 		if (!filename) return false;
-		if (!markdownStore.getTaskFile(filename)) return false;
+		// Only files in the Tasks folder belong to the engine; a same-named note
+		// elsewhere is an ordinary file.
+		const parts = currentFilePath.split('/').filter(Boolean);
+		if (parts.at(-2) !== 'Tasks' || !markdownStore.getTaskFile(filename)) return false;
+		if (!parseMarkdown(currentMarkdown)) return false;
 
-		const parsed = parseMarkdown(currentMarkdown);
-		if (!parsed) return false;
-
-		await updateTaskWithBody(filename, parsed.frontmatter, parsed.body);
+		// Your exact text, written only if the file is still what you opened.
+		await saveTaskRaw(filename, originalContent, currentMarkdown);
 		return true;
 	}
 </script>

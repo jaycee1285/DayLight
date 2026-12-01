@@ -30,14 +30,8 @@
 
 	// Total time logged on the selected date (deduplicated by filename for recurring tasks)
 	const totalTimeToday = $derived.by(() => {
-		let total = 0;
-		const seen = new Set<string>();
-		for (const task of markdownStore.viewTasks) {
-			if (seen.has(task.filename)) continue;
-			seen.add(task.filename);
-			total += task.timeTrackedToday;
-		}
-		return total;
+		// Engine day total (unique documents); first paint supplies it at launch.
+		return markdownStore.dayTotalMinutes ?? 0;
 	});
 
 	function handleDateSelect(date: Date) {
@@ -109,7 +103,7 @@
 				instructionsRefreshing: 'Refreshing...',
 				onRefresh() {
 					setSelectedDate(getTodayDate());
-					return initializeMarkdownStore();
+					return initializeMarkdownStore({ force: true });
 				}
 			});
 		});

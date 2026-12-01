@@ -25,7 +25,6 @@ import {
 	type ViewTask,
 	type TimeBlock
 } from './ViewService';
-import { processRecurringInstances } from './RecurringInstanceService';
 import type { TaskFrontmatter } from '$lib/storage/frontmatter';
 
 // Test date
@@ -66,44 +65,6 @@ function createFrontmatter(overrides: Partial<TaskFrontmatter> = {}): TaskFrontm
 }
 
 describe('createViewTasks', () => {
-	it('puts July 25 daily and Saturday recurring instances in the Now group', () => {
-		const today = '2026-07-25';
-		const files = new Map<string, { frontmatter: TaskFrontmatter; body: string }>();
-		const examples = [
-			['Jobs apply.md', 'DTSTART:20260126;FREQ=DAILY', '2026-07-24'],
-			['Incog clear.md', 'DTSTART:20260124;FREQ=DAILY;INTERVAL=1', '2026-07-24'],
-			['Repo cleanup.md', 'DTSTART:20260207;FREQ=WEEKLY;BYDAY=SA,TU', '2026-07-21']
-		] as const;
-
-		for (const [filename, recurrence, previousDate] of examples) {
-			files.set(filename, {
-				frontmatter: createFrontmatter({
-					scheduled: recurrence.includes('WEEKLY') ? '2026-06-21' : '2026-01-26',
-					recurrence,
-					active_instances: [previousDate],
-					complete_instances: [previousDate],
-					isSeriesTemplate: true
-				}),
-				body: ''
-			});
-		}
-
-		const frontmatterMap = new Map(
-			[...files].map(([filename, file]) => [filename, file.frontmatter])
-		);
-		processRecurringInstances(frontmatterMap, undefined, today);
-
-		const grouped = groupTasksByDateGroup(createViewTasks(files, today));
-
-		expect(grouped.now.map((task) => task.title).sort()).toEqual([
-			'Incog clear',
-			'Jobs apply',
-			'Repo cleanup'
-		]);
-		expect(grouped.now.every((task) => task.instanceDate === today)).toBe(true);
-		expect(grouped.past).toHaveLength(0);
-	});
-
 	it('creates view tasks from file map', () => {
 		const files = new Map<string, { frontmatter: TaskFrontmatter; body: string }>();
 		files.set('Task One.md', {

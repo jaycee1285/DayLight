@@ -3,6 +3,7 @@
 	import {
 		markdownStore,
 		initializeMarkdownStore,
+		setHabitQuery
 	} from '$lib/stores/markdown-store.svelte';
 	import {
 		filterHabits,
@@ -36,9 +37,14 @@
 	// All habit ViewTasks, deduplicated by filename (one per habit file)
 	const allHabits = $derived(deduplicateByFilename(filterHabits(markdownStore.viewTasks)));
 
-	// Today's completion status per habit
+	// The engine projects habit state and stats for this day/range (B5).
+	$effect(() => {
+		setHabitQuery(today, rangeType === 'alltime' ? 'all' : rangeType);
+	});
+
+	// Completion status per habit on the log day, from the engine only.
 	function isCompletedToday(task: ViewTask): boolean {
-		return isHabitCompletedOnDate(task.frontmatter, today);
+		return markdownStore.habitProjection?.byFilename.get(task.filename)?.completed ?? false;
 	}
 
 	// Date range calculation (mirrors reports pattern)
@@ -82,7 +88,7 @@
 	// Completion rates per habit in the selected range
 	const habitStats = $derived(
 		allHabits.map((habit) => {
-			const rate = getHabitCompletionRate(habit.frontmatter, dateRange.start, dateRange.end);
+			const rate = markdownStore.habitProjection?.byFilename.get(habit.filename)?.rate ?? 0;
 			return {
 				habit,
 				rate,
@@ -93,9 +99,7 @@
 
 	// Overall completion rate across all habits
 	const overallRate = $derived.by(() => {
-		if (habitStats.length === 0) return 0;
-		const sum = habitStats.reduce((acc, s) => acc + s.rate, 0);
-		return sum / habitStats.length;
+		return markdownStore.habitProjection?.overallRate ?? 0;
 	});
 
 	function formatPercent(rate: number): string {

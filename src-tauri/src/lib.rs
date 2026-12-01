@@ -1,5 +1,6 @@
-mod task_index;
-mod tasks;
+// Task loading, the task index and the day snapshot moved into the shared crate
+// (C8, 2026-11-28): see engine_bridge.rs and crates/daylight-protocol.
+mod engine_bridge;
 mod theme;
 
 use std::sync::Mutex;
@@ -176,6 +177,7 @@ pub fn run() {
                 );
             }
         })
+        .manage(engine_bridge::CoreState::default())
         .manage(OAuthListenerState {
             receiver: Mutex::new(None),
         })
@@ -187,7 +189,8 @@ pub fn run() {
             theme::get_gtk_colors,
             theme::list_theme_files,
             theme::read_active_theme,
-            tasks::load_grouped_tasks
+            engine_bridge::core_call,
+            engine_bridge::context_call
         ])
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())

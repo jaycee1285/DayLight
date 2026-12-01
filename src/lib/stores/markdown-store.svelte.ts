@@ -3,30 +3,19 @@
  *
  * Svelte 5 runes-based store for markdown task storage.
  * Uses the Bases-compatible view system for grouping and sorting.
+ *
+ * Writes: every task/habit mutation goes through the shared Rust engine
+ * (`$lib/core/client`, option B 2026-11-28). This file only parses the engine's
+ * verified bytes for display; it never serializes or writes a task file.
  */
 
-import type { TaskFrontmatter, TimeEntry } from '$lib/storage/frontmatter';
-import {
-	loadAllTasks,
-	loadGroupedTasks,
-	saveTask,
-	deleteTask as deleteTaskFile,
-	generateUniqueFilename,
-	generateTaskFilename,
-	type LoadTasksResult,
-	type GroupedTaskFilesResult
-} from '$lib/storage/markdown-storage';
+import type { TaskFrontmatter } from '$lib/storage/frontmatter';
+import { generateTaskFilename } from '$lib/storage/markdown-storage';
 import { waitForTauriReady } from '$lib/platform/tauri';
-import {
-	parseMarkdown,
-	serializeMarkdown,
-	rruleToRecurrence,
-	recurrenceToRRule
-} from '$lib/storage/frontmatter';
+import { parseMarkdown, recurrenceToRRule } from '$lib/storage/frontmatter';
+import { apply, coreCall, CoreError, readDocument, type SavedDocument } from '$lib/core/client';
 import {
 	createViewTasks,
-	groupTasksByDateGroup,
-	sortByUrgency,
 	getTasksForDate,
 	getCompletedTasksForDate,
 	getOverdueTasks,
@@ -38,16 +27,8 @@ import {
 	type ViewTask,
 	type GroupedView
 } from '$lib/services/ViewService';
-import {
-	processRecurringInstances,
-	completeInstance,
-	skipInstance,
-	uncompleteInstance
-} from '$lib/services/RecurringInstanceService';
-import { getTodayDate, formatLocalDate } from '$lib/domain/task';
-import { generateOccurrences, type Recurrence } from '$lib/domain/recurrence';
-import { writeTextFile, exists, remove } from '@tauri-apps/plugin-fs';
-import { join } from '@tauri-apps/api/path';
+import { getTodayDate } from '$lib/domain/task';
+import { type Recurrence } from '$lib/domain/recurrence';
 import { getTasksDir } from '$lib/storage/markdown-storage';
 
 /**
@@ -63,127 +44,340 @@ let loadErrors = $state<Array<{ filename: string; message: string }>>([]);
  * Derived computed values - using $derived for proper reactivity
  */
 const derivedViewTasks = $derived(createViewTasks(taskFiles, selectedDate));
-const derivedGroupedView = $derived.by(() => {
-	const tasks = derivedViewTasks;
-	const grouped = groupTasksByDateGroup(tasks);
-	grouped.past = sortByUrgency(grouped.past);
-	grouped.now = sortByUrgency(grouped.now);
-	grouped.upcoming = sortByUrgency(grouped.upcoming);
-	grouped.wrapped = sortByUrgency(grouped.wrapped);
-	return grouped;
+
+/**
+ * Engine projection (option B step B5, 2026-11-28). The engine decides which
+ * rows exist for the selected day, their group/order, completion and minutes,
+ * and every habit state/statistic. TypeScript attaches each row's parsed file
+ * for display only. The TS grouping below is used solely for first paint
+ * (day snapshot) until the engine's first projection arrives.
+ */
+interface ProjectedRow {
+	id: string;
+	filename: string;
+	title: string;
+	instance_date: string | null;
+	group: 'Past' | 'Now' | 'Upcoming' | 'Wrapped';
+	effective_date: string | null;
+	completed: boolean;
+	minutes: number;
+	moved: boolean;
+}
+export interface ProjectedHabit {
+	filename: string;
+	value: number | null;
+	completed: boolean;
+	rate: number;
+}
+interface Projection {
+	day: string;
+	habit_day: string;
+	range: HabitRange;
+	rows: ProjectedRow[];
+	habits: ProjectedHabit[];
+	total_minutes: number;
+	habit_rate: number;
+	issues?: Array<{ filename: string; kind: string; message: string }>;
+}
+export type HabitRange = 'week' | 'month' | 'all';
+
+let projection = $state<Projection | null>(null);
+let habitQuery = $state<{ day: string; range: HabitRange }>({ day: getTodayDate(), range: 'week' });
+let projectionGeneration = 0;
+let projectionTimer: ReturnType<typeof setTimeout> | null = null;
+
+function scheduleProjection(query: { day: string; habit_day: string; range: HabitRange }): void {
+	if (projectionTimer) clearTimeout(projectionTimer);
+	projectionTimer = setTimeout(async () => {
+		projectionTimer = null;
+		const generation = ++projectionGeneration;
+		try {
+			const result = await coreCall<Omit<Projection, 'range'>>({ op: 'snapshot', ...query });
+			// A newer request supersedes this one; never publish out of order.
+			if (generation !== projectionGeneration) return;
+			projection = { ...result, range: query.range };
+			// Files the app cannot show (parse/identity problems), for the Today
+			// banner. Warnings and set-aside conflict copies are not errors.
+			loadErrors = (result.issues ?? [])
+				.filter((issue) => !['Warning', 'ConflictCopy'].includes(issue.kind))
+				.map((issue) => ({ filename: issue.filename, message: issue.message }));
+		} catch (error) {
+			console.warn('[core] projection failed; keeping previous view', error);
+		}
+	}, 30);
+}
+
+$effect.root(() => {
+	$effect(() => {
+		void taskFiles; // every load/mutation republishes the map
+		const query = { day: selectedDate, habit_day: habitQuery.day, range: habitQuery.range };
+		if (loaded) scheduleProjection(query);
+	});
 });
+
+function viewTaskFromRow(row: ProjectedRow): ViewTask | null {
+	const file = taskFiles.get(row.filename);
+	if (!file) return null;
+	// Badge minutes = minutes logged on the projected day (engine), never the
+	// entry's lifetime total (John, 2026-11-28: "the day's count of minutes").
+	const totalTimeTracked = row.minutes;
+	return {
+		filename: row.filename,
+		title: row.title,
+		frontmatter: file.frontmatter,
+		body: file.body,
+		dateGroup: row.group,
+		urgencyScore: 0,
+		isActiveToday: row.group === 'Now',
+		hasPastUncompleted: row.group === 'Past',
+		totalTimeTracked,
+		timeTrackedToday: row.minutes,
+		instanceDate: row.instance_date,
+		effectiveDate: row.effective_date
+	};
+}
+
+// Groups come only from the engine (B7, 2026-11-28: the TypeScript fallback
+// grouping is retired). First paint supplies a projection immediately; another
+// selected day shows empty until its projection arrives (~tens of ms).
+const derivedGroupedView = $derived.by((): GroupedView => {
+	const grouped: GroupedView = { past: [], now: [], upcoming: [], wrapped: [] };
+	if (!projection || projection.day !== selectedDate) return grouped;
+	const key = { Past: 'past', Now: 'now', Upcoming: 'upcoming', Wrapped: 'wrapped' } as const;
+	for (const row of projection.rows) {
+		const task = viewTaskFromRow(row);
+		if (task) grouped[key[row.group]].push(task);
+	}
+	return grouped; // engine order is authoritative
+});
+
+const derivedHabits = $derived.by(() => {
+	if (!projection || projection.habit_day !== habitQuery.day || projection.range !== habitQuery.range) {
+		return null;
+	}
+	return {
+		byFilename: new Map(projection.habits.map((habit) => [habit.filename, habit])),
+		overallRate: projection.habit_rate
+	};
+});
+
+/**
+ * Calendar projection (B5b, 2026-11-28): which tasks fall on each day of the
+ * visible week/month comes from the engine, using the same RRULE dialect as
+ * Today. Before today it shows only real history, never invented missed days.
+ */
+interface CalendarEntry {
+	filename: string;
+	title: string;
+	instance_date: string | null;
+	completed: boolean;
+	habit: boolean;
+	/** Minutes logged on this calendar day. */
+	minutes: number;
+}
+let calendarRange = $state<{ start: string; end: string } | null>(null);
+let calendarDays = $state<{ start: string; end: string; days: Map<string, CalendarEntry[]> } | null>(
+	null
+);
+let calendarGeneration = 0;
+
+$effect.root(() => {
+	$effect(() => {
+		void taskFiles;
+		const range = calendarRange;
+		if (!loaded || !range) return;
+		const generation = ++calendarGeneration;
+		coreCall<{ days: Array<{ day: string; entries: CalendarEntry[] }> }>({ op: 'calendar', ...range })
+			.then((result) => {
+				if (generation !== calendarGeneration) return;
+				calendarDays = {
+					...range,
+					days: new Map(result.days.map((day) => [day.day, day.entries]))
+				};
+			})
+			.catch((error) => console.warn('[core] calendar failed; keeping previous view', error));
+	});
+});
+
+export function setCalendarRange(start: string, end: string): void {
+	if (calendarRange?.start !== start || calendarRange?.end !== end) calendarRange = { start, end };
+}
+
+/** Open (not completed) non-habit tasks on `date`, or null before the engine answers. */
+function calendarTasksFor(date: string): ViewTask[] | null {
+	const entries = calendarDays?.days.get(date);
+	if (!entries) return null;
+	const tasks: ViewTask[] = [];
+	for (const entry of entries) {
+		if (entry.habit || entry.completed) continue; // the calendar never showed completed work
+		const task = viewTaskFromRow({
+			id: entry.filename,
+			filename: entry.filename,
+			title: entry.title,
+			instance_date: entry.instance_date,
+			group: date < getTodayDate() ? 'Past' : date === getTodayDate() ? 'Now' : 'Upcoming',
+			effective_date: date,
+			completed: false,
+			minutes: entry.minutes,
+			moved: Boolean(entry.instance_date && entry.instance_date !== date)
+		});
+		if (task) tasks.push(task);
+	}
+	return tasks;
+}
+
+/** Habits page selects which day it logs against and the stats range. */
+export function setHabitQuery(day: string, range: HabitRange): void {
+	if (habitQuery.day !== day || habitQuery.range !== range) habitQuery = { day, range };
+}
 const derivedAllTags = $derived(getAllTags(derivedViewTasks));
 const derivedAllContexts = $derived(getAllContexts(derivedViewTasks));
 const derivedAllProjects = $derived(getAllProjects(derivedViewTasks));
 
-/**
- * Parse a batch of raw {filename, content} files into the taskFiles map,
- * merging into the existing map and yielding to the renderer.
- */
-async function parseAndMergeGroup(
-	group: Array<{ filename: string; content: string }>,
-	files: Map<string, { frontmatter: TaskFrontmatter; body: string }>,
-	errors: Array<{ filename: string; message: string }>
-): Promise<Map<string, { frontmatter: TaskFrontmatter; body: string }>> {
-	for (const { filename, content } of group) {
-		const parsed = parseMarkdown(content);
-		if (!parsed) {
-			errors.push({ filename, message: 'Invalid markdown frontmatter' });
-			continue;
-		}
-		files.set(filename, { frontmatter: parsed.frontmatter, body: parsed.body });
+/** Parse raw engine documents into the display map (read-only parse). */
+function parseDocuments(
+	documents: Array<{ filename: string; raw: string }>
+): Map<string, { frontmatter: TaskFrontmatter; body: string }> {
+	const files = new Map<string, { frontmatter: TaskFrontmatter; body: string }>();
+	for (const { filename, raw } of documents) {
+		const parsed = parseMarkdown(raw);
+		if (parsed) files.set(filename, { frontmatter: parsed.frontmatter, body: parsed.body });
 	}
 	return files;
 }
 
 /**
- * Initialize the store by loading all task files.
+ * Load lifecycle (2026-11-27, John: "the list should never delay"; moved into
+ * the crate as C8 on 2026-11-28).
  *
- * Uses a single Rust IPC call to read + categorize all .md files,
- * then parses and renders groups incrementally (Now first).
+ * - The vault loads ONCE per app session. Routes call initializeMarkdownStore()
+ *   on mount; after the first load that is a no-op, so switching screens never
+ *   reloads.
+ * - First paint is the engine's own cache (protocol `first_paint_load`). It holds
+ *   the day snapshot (groups, order, habits) plus the raw files its rows need,
+ *   kept in the app's local data dir and keyed by local date and vault. It shows
+ *   immediately, with no TypeScript grouping. A new day or another folder misses.
+ * - The full load is the engine's `documents` after `maintain_today`. It runs
+ *   in the background and swaps in once, without blanking.
+ * - Mutations call ready() first, so nothing is computed from cached data that
+ *   Syncthing may have superseded.
+ * - Explicit refresh (pull-to-refresh, app foreground) passes { force: true }.
  */
-export async function initializeMarkdownStore(): Promise<void> {
+let loaded = false;
+let inFlight: Promise<void> | null = null;
+
+interface FirstPaint {
+	snapshot: Omit<Projection, 'range'>;
+	documents: Array<{ filename: string; raw: string }>;
+}
+
+async function cacheDir(): Promise<string> {
+	const { appLocalDataDir } = await import('@tauri-apps/api/path');
+	return appLocalDataDir();
+}
+
+/** Resolves once any in-flight load has finished. Mutations await this. */
+async function ready(): Promise<void> {
+	if (inFlight) await inFlight;
+}
+
+export function initializeMarkdownStore(options: { force?: boolean } = {}): Promise<void> {
+	if (inFlight) return inFlight;
+	if (loaded && !options.force) return Promise.resolve();
+	inFlight = startLoad(options.force ?? false).finally(() => {
+		inFlight = null;
+	});
+	return inFlight;
+}
+
+async function startLoad(force: boolean): Promise<void> {
 	if (!(await waitForTauriReady({ maxAttempts: 0, delayMs: 200 }))) {
 		taskFiles = new Map();
 		loadErrors = [];
 		isLoading = false;
 		return;
 	}
+	// Already showing data (a refresh): keep it on screen and swap once at the end.
+	if (force || taskFiles.size > 0) return runLoad(true);
+	if (await paintFromSnapshot()) return runLoad(true);
+	return runLoad(false);
+}
 
-	isLoading = true;
-	loadErrors = [];
+async function paintFromSnapshot(): Promise<boolean> {
+	try {
+		const stored = await coreCall<FirstPaint | null>({
+			op: 'first_paint_load',
+			cache_dir: await cacheDir(),
+			vault: await getTasksDir()
+		});
+		if (!stored) return false;
+		taskFiles = parseDocuments(stored.documents);
+		// Engine groups and habits straight away; the full projection replaces it.
+		projection = { ...stored.snapshot, range: 'week' };
+		isLoading = false;
+		return true;
+	} catch (error) {
+		console.warn('[first-paint] unreadable, loading normally', error);
+		return false;
+	}
+}
+
+let snapshotTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Refresh the engine's first-paint cache shortly after the working set changes. */
+function scheduleSnapshotWrite(): void {
+	if (!loaded) return;
+	if (snapshotTimer) clearTimeout(snapshotTimer);
+	snapshotTimer = setTimeout(() => {
+		snapshotTimer = null;
+		void writeSnapshot();
+	}, 1000);
+}
+
+async function writeSnapshot(): Promise<void> {
+	try {
+		const today = getTodayDate();
+		await coreCall({
+			op: 'first_paint_save',
+			cache_dir: await cacheDir(),
+			vault: await getTasksDir(),
+			day: today,
+			habit_day: today,
+			range: 'week'
+		});
+	} catch (error) {
+		console.warn('[first-paint] save failed', error);
+	}
+}
+
+$effect.root(() => {
+	$effect(() => {
+		void taskFiles; // track every replacement of the map (load, mutation, rollover)
+		scheduleSnapshotWrite();
+	});
+});
+
+/**
+ * Full load through the engine. `maintain_today` refreshes the engine from disk
+ * and materializes only today's recurring work. `documents` then returns every
+ * eligible file's verified bytes, which are parsed once for display. With first
+ * paint on screen (`background`), the swap happens once at the end.
+ */
+async function runLoad(background: boolean): Promise<void> {
+	if (!background) {
+		isLoading = true;
+		loadErrors = [];
+	}
 
 	try {
-		const tasksDir = await getTasksDir();
-		const today = getTodayDate();
-
-		let result: GroupedTaskFilesResult;
-		try {
-			result = await loadGroupedTasks(tasksDir, today);
-		} catch {
-			// Rust command not available (e.g. dev mismatch) — fall back to JS loading
-			const jsResult = await loadAllTasks();
-			const files = new Map<string, { frontmatter: TaskFrontmatter; body: string }>();
-			for (const parsed of jsResult.parsedFiles) {
-				files.set(parsed.filename, {
-					frontmatter: parsed.frontmatter,
-					body: parsed.body
-				});
-			}
-			taskFiles = files;
-			loadErrors = jsResult.errors;
-			await processAndSaveRecurring();
-			isLoading = false;
-			return;
-		}
-
-		const errors: Array<{ filename: string; message: string }> = [...result.errors];
-		let files = new Map<string, { frontmatter: TaskFrontmatter; body: string }>();
-
-		// Parse and render Now group first (highest priority)
-		files = await parseAndMergeGroup(result.now, files, errors);
-		taskFiles = new Map(files);
-		loadErrors = errors;
-
-		// Yield to let Now tasks render
-		await new Promise(resolve => setTimeout(resolve, 0));
-
-		// Parse Past group
-		files = await parseAndMergeGroup(result.past, files, errors);
-		taskFiles = new Map(files);
-
-		await new Promise(resolve => setTimeout(resolve, 0));
-
-		// Parse Upcoming group
-		files = await parseAndMergeGroup(result.upcoming, files, errors);
-		taskFiles = new Map(files);
-
-		await new Promise(resolve => setTimeout(resolve, 0));
-
-		// Parse hot Wrapped (recently used repertoire) before the cold tail, so
-		// re-adding a recently used title finds the existing file instead of forking.
-		files = await parseAndMergeGroup(result.wrapped, files, errors);
-		taskFiles = new Map(files);
-
-		if (result.wrapped_cold?.length) {
-			await new Promise(resolve => setTimeout(resolve, 0));
-			files = await parseAndMergeGroup(result.wrapped_cold, files, errors);
-			taskFiles = new Map(files);
-		}
-		loadErrors = errors;
-
-		if (result.index) {
-			const ix = result.index;
-			console.info(
-				`[task-index] ${ix.total} files: ${ix.cached} cached, ${ix.reparsed} reparsed, ` +
-					`${ix.hot} hot, written=${ix.written}`,
-				ix.buckets,
-				ix.error ?? ''
-			);
-		}
-
-		// Process recurring instances
-		await processAndSaveRecurring();
+		await maintainToday();
+		const result = await coreCall<{
+			documents: Array<{ document: { filename: string }; raw: string }>;
+		}>({ op: 'documents' });
+		loaded = true;
+		taskFiles = parseDocuments(
+			result.documents.map((entry) => ({ filename: entry.document.filename, raw: entry.raw }))
+		);
 	} catch (error) {
 		loadErrors = [{
 			filename: 'store',
@@ -195,48 +389,83 @@ export async function initializeMarkdownStore(): Promise<void> {
 }
 
 /**
- * Process recurring instances and save updated tasks to disk.
+ * Explicit recurrence maintenance through the engine (replaces the old
+ * write-every-changed-file pass). Only today's local date; no missed-day
+ * backlog; done/cancelled/float work is never materialized. Each file commits
+ * independently; files the engine changed are re-read for display.
  */
-async function processAndSaveRecurring(today: string = getTodayDate()): Promise<void> {
-	const frontmatterMap = new Map<string, TaskFrontmatter>();
-	for (const [filename, { frontmatter }] of taskFiles) {
-		frontmatterMap.set(filename, frontmatter);
-	}
-	const processResult = processRecurringInstances(frontmatterMap, undefined, today);
-
-	if (processResult.updated > 0) {
-		for (const filename of processResult.updatedFiles) {
-			const file = taskFiles.get(filename);
-			if (file) {
-				await saveTaskFile(filename, file.frontmatter, file.body);
-			}
+async function maintainToday(today: string = getTodayDate()): Promise<void> {
+	try {
+		const report = await coreCall<{
+			outcomes: Array<{ id: string; ok: boolean; result?: { document: { filename: string } } }>;
+		}>({ op: 'maintain_today', today });
+		for (const outcome of report.outcomes) {
+			if (!outcome.ok || !outcome.result) continue;
+			const filename = outcome.result.document.filename;
+			applyRaw(filename, await readDocument(outcome.id));
 		}
-		taskFiles = new Map(taskFiles);
+		const failed = report.outcomes.filter((outcome) => !outcome.ok).length;
+		if (failed > 0) reportSaveError(`${failed} recurring file(s) could not be updated for today`);
+	} catch (error) {
+		reportSaveError(error);
 	}
 }
 
 /**
- * Materialize today's recurring work, persist reconciled files, and publish
- * the updated task map so route-derived views refresh.
+ * Materialize today's recurring work (midnight rollover / explicit refresh).
  */
 export async function refreshRecurringInstances(
 	today: string = getTodayDate()
 ): Promise<void> {
-	await processAndSaveRecurring(today);
+	await ready();
+	await maintainToday(today);
 }
 
-/**
- * Save a task file to disk
- */
-async function saveTaskFile(
-	filename: string,
-	frontmatter: TaskFrontmatter,
-	body: string
-): Promise<void> {
-	const content = serializeMarkdown(frontmatter, body);
-	const tasksDir = await getTasksDir();
-	const filePath = await join(tasksDir, filename);
-	await writeTextFile(filePath, content);
+/** Publish one document's verified bytes into the display map (parse only). */
+function applyRaw(filename: string, raw: string | undefined, replaces?: string): void {
+	if (raw === undefined) return;
+	const parsed = parseMarkdown(raw);
+	const map = new Map(taskFiles);
+	if (replaces && replaces !== filename) map.delete(replaces);
+	if (parsed) map.set(filename, { frontmatter: parsed.frontmatter, body: parsed.body });
+	else map.delete(filename);
+	taskFiles = map;
+}
+
+/** Last failed save, shown by the layout until dismissed. Never silent. */
+let saveError = $state<string | null>(null);
+
+export function reportSaveError(error: unknown): void {
+	const message = error instanceof Error ? error.message : String(error);
+	console.error('[core] save failed', error);
+	saveError = message;
+}
+
+export function dismissSaveError(): void {
+	saveError = null;
+}
+
+/** Run one semantic command and publish the result; errors are reported. */
+async function run(filename: string, command: Record<string, unknown>): Promise<boolean> {
+	try {
+		const saved = await apply(filename, command);
+		applyRaw(saved.document?.filename ?? filename, saved.raw);
+		return true;
+	} catch (error) {
+		reportSaveError(error);
+		return false;
+	}
+}
+
+/** Re-read a document after a create/reuse; returns its filename. */
+async function publishCreated(result: {
+	document: { id: string; filename: string } | null;
+	publication_warning?: string | null;
+}): Promise<string | null> {
+	if (result.publication_warning) reportSaveError(result.publication_warning);
+	if (!result.document) return null;
+	applyRaw(result.document.filename, await readDocument(result.document.id));
+	return result.document.filename;
 }
 
 /**
@@ -246,21 +475,6 @@ function getViewTasks(): ViewTask[] {
 	return createViewTasks(taskFiles, selectedDate);
 }
 
-/**
- * Get grouped view (Past/Now/Upcoming/Wrapped)
- */
-function getGroupedView(): GroupedView {
-	const tasks = getViewTasks();
-	const grouped = groupTasksByDateGroup(tasks);
-
-	// Sort each group by urgency
-	grouped.past = sortByUrgency(grouped.past);
-	grouped.now = sortByUrgency(grouped.now);
-	grouped.upcoming = sortByUrgency(grouped.upcoming);
-	grouped.wrapped = sortByUrgency(grouped.wrapped);
-
-	return grouped;
-}
 
 /**
  * Add a new task, or reschedule existing task with same title
@@ -282,83 +496,29 @@ export async function addTask(
 		status?: 'open' | 'float';
 	} = {}
 ): Promise<string> {
-	// Check if task with this exact title already exists
-	const existingFilename = generateTaskFilename(title);
-	const existing = taskFiles.get(existingFilename);
-
-	if (existing && !existing.frontmatter.recurrence) {
-		const status = options.status || 'open';
-		// Task exists and is non-recurring - reschedule it (reactivate).
-		// Updates only add: a date entered earlier is never erased by a re-add that
-		// doesn't carry one (e.g. re-floating). Float keeps entered data (2026-11-15).
-		const updates: Partial<TaskFrontmatter> = { status };
-		if (options.scheduled) {
-			updates.scheduled = options.scheduled;
-		}
-		if (options.due) {
-			updates.due = options.due;
-		}
-
-		// Optionally merge in new tags/projects if provided
-		if (options.tags && options.tags.length > 0) {
-			const existingTags = existing.frontmatter.tags;
-			const newTags = options.tags.filter(t => !existingTags.includes(t));
-			if (newTags.length > 0) {
-				updates.tags = [...existingTags, ...newTags];
-			}
-		}
-		if (options.projects && options.projects.length > 0) {
-			const existingProjects = existing.frontmatter.projects;
-			const newProjects = options.projects.filter(p => !existingProjects.includes(p));
-			if (newProjects.length > 0) {
-				updates.projects = [...existingProjects, ...newProjects];
-			}
-		}
-
-		await updateTask(existingFilename, updates);
-		return existingFilename;
+	await ready();
+	// The engine owns create-or-reuse: an existing one-off with this title is
+	// reactivated (supplied dates, merged tags/projects, history/body kept); a
+	// title held by a recurring task or habit is a conflict, never a fork.
+	try {
+		const result = await coreCall<Parameters<typeof publishCreated>[0]>({
+			op: 'add_task',
+			title,
+			scheduled: options.scheduled ?? null,
+			due: options.due ?? null,
+			floating: options.status === 'float',
+			tags: options.tags ?? [],
+			contexts: options.contexts ?? [],
+			projects: options.projects ?? [],
+			start_time: options.startTime ?? null,
+			planned_duration: options.plannedDuration ?? null,
+			priority: options.priority ?? null
+		});
+		return (await publishCreated(result)) ?? generateTaskFilename(title);
+	} catch (error) {
+		reportSaveError(error);
+		throw error;
 	}
-
-	// No existing task (or it's recurring) - create new
-	const now = new Date().toISOString();
-
-	const frontmatter: TaskFrontmatter = {
-		status: options.status || 'open',
-		priority: options.priority || 'none',
-		scheduled: options.scheduled || null,
-		due: options.due || null,
-		startTime: options.startTime || null,
-		plannedDuration: options.plannedDuration || null,
-		tags: ['task', ...(options.tags || [])],
-		contexts: options.contexts || [],
-		projects: options.projects || [],
-		recurrence: null,
-		recurrence_anchor: 'scheduled',
-		active_instances: [],
-		complete_instances: [],
-		skipped_instances: [],
-		rescheduled_instances: {},
-		habit_type: null,
-		habit_goal: null,
-		habit_unit: null,
-		habit_target_days: null,
-		habit_entries: {},
-		seriesId: null,
-		isSeriesTemplate: false,
-		parentId: null,
-		timeEntries: [],
-		dateCreated: now,
-		dateModified: now,
-		completedAt: null
-	};
-
-	const filename = await generateUniqueFilename(title);
-	await saveTaskFile(filename, frontmatter, '');
-
-	taskFiles = new Map(taskFiles).set(filename, { frontmatter, body: '' });
-	hasUnsavedChanges = false;
-
-	return filename;
 }
 
 /**
@@ -374,54 +534,24 @@ export async function addRecurringTask(
 		priority?: 'none' | 'low' | 'normal' | 'high';
 	} = {}
 ): Promise<string> {
-	const now = new Date().toISOString();
-	const today = getTodayDate();
-
-	const nextYear = formatLocalDate(new Date(new Date().getTime() + 366 * 24 * 60 * 60 * 1000));
-	const upcomingInstances = generateOccurrences(recurrence, today, nextYear);
-
-	// Use first actual instance as scheduled date (may differ from startDate
-	// when today isn't an occurrence day, e.g. MWF created on Thursday)
-	const firstInstance = upcomingInstances.length > 0 ? upcomingInstances[0] : recurrence.startDate;
-	const activeInstances = firstInstance === today ? [today] : [];
-
-	const frontmatter: TaskFrontmatter = {
-		status: 'open',
-		priority: options.priority || 'none',
-		scheduled: firstInstance,
-		due: null,
-		startTime: null,
-		plannedDuration: null,
-		tags: ['task', ...(options.tags || [])],
-		contexts: options.contexts || [],
-		projects: options.projects || [],
-		recurrence: recurrenceToRRule(recurrence),
-		recurrence_anchor: 'scheduled',
-		active_instances: activeInstances,
-		complete_instances: [],
-		skipped_instances: [],
-		rescheduled_instances: {},
-		habit_type: null,
-		habit_goal: null,
-		habit_unit: null,
-		habit_target_days: null,
-		habit_entries: {},
-		seriesId: null,
-		isSeriesTemplate: true,
-		parentId: null,
-		timeEntries: [],
-		dateCreated: now,
-		dateModified: now,
-		completedAt: null
-	};
-
-	const filename = await generateUniqueFilename(title);
-	await saveTaskFile(filename, frontmatter, '');
-
-	taskFiles = new Map(taskFiles).set(filename, { frontmatter, body: '' });
-	hasUnsavedChanges = false;
-
-	return filename;
+	await ready();
+	// The engine schedules the first occurrence on/after today and activates
+	// today when it is one.
+	try {
+		const result = await coreCall<Parameters<typeof publishCreated>[0]>({
+			op: 'add_task',
+			title,
+			recurrence: recurrenceToRRule(recurrence),
+			tags: options.tags ?? [],
+			contexts: options.contexts ?? [],
+			projects: options.projects ?? [],
+			priority: options.priority ?? null
+		});
+		return (await publishCreated(result)) ?? generateTaskFilename(title);
+	} catch (error) {
+		reportSaveError(error);
+		throw error;
+	}
 }
 
 /**
@@ -436,119 +566,112 @@ export async function addHabit(
 		times_per_week?: number; // 1-7, creates weekly recurrence with that many days
 	}
 ): Promise<string> {
-	const now = new Date().toISOString();
-	const today = getTodayDate();
-
-	// Build recurrence: daily if 7 days/week (or not specified), weekly otherwise
-	const timesPerWeek = options.times_per_week || 7;
-	let recurrence: Recurrence;
-
-	if (timesPerWeek >= 7) {
-		recurrence = { frequency: 'daily', interval: 1, startDate: today };
-	} else {
-		// Weekly recurrence — doesn't specify which days, just frequency
-		// interval = 1 means every week; actual tracking is by completion count
-		recurrence = { frequency: 'daily', interval: 1, startDate: today };
+	await ready();
+	// Daily recurrence plus a separate weekly target (7 normalizes to daily).
+	// An existing title is a conflict: creation never resets a habit's history.
+	try {
+		const result = await coreCall<Parameters<typeof publishCreated>[0]>({
+			op: 'add_habit',
+			title,
+			kind: options.habit_type,
+			goal: options.habit_type === 'check' ? null : (options.habit_goal ?? null),
+			unit: options.habit_unit?.trim() ? options.habit_unit.trim() : null,
+			target_days_per_week: options.times_per_week ?? null
+		});
+		return (await publishCreated(result)) ?? generateTaskFilename(title);
+	} catch (error) {
+		reportSaveError(error);
+		throw error;
 	}
-
-	const instances = generateOccurrences(recurrence, today, today);
-
-	const frontmatter: TaskFrontmatter = {
-		status: 'open',
-		priority: 'none',
-		scheduled: today,
-		due: null,
-		startTime: null,
-		plannedDuration: null,
-		tags: ['habit'],
-		contexts: [],
-		projects: [],
-		recurrence: recurrenceToRRule(recurrence),
-		recurrence_anchor: 'scheduled',
-		active_instances: instances,
-		complete_instances: [],
-		skipped_instances: [],
-		rescheduled_instances: {},
-		habit_type: options.habit_type,
-		habit_goal: options.habit_goal ?? null,
-		habit_unit: options.habit_unit ?? null,
-		habit_target_days: (options.times_per_week && options.times_per_week < 7) ? options.times_per_week : null,
-		habit_entries: {},
-		seriesId: null,
-		isSeriesTemplate: true,
-		parentId: null,
-		timeEntries: [],
-		dateCreated: now,
-		dateModified: now,
-		completedAt: null
-	};
-
-	const filename = await generateUniqueFilename(title);
-	await saveTaskFile(filename, frontmatter, '');
-
-	taskFiles = new Map(taskFiles).set(filename, { frontmatter, body: '' });
-	hasUnsavedChanges = false;
-
-	return filename;
 }
 
 /**
- * Update a task's frontmatter
+ * Edit task metadata. Only the fields passed change; `null` clears (removes the
+ * key). Labels exclude the `task`/`habit` role tag, which the engine keeps.
+ * `recurrence`: an RRULE string sets it, `null` removes it, absent keeps it.
  */
-export async function updateTask(
+export async function editTaskDetails(
 	filename: string,
-	updates: Partial<TaskFrontmatter>
-): Promise<void> {
-	const file = taskFiles.get(filename);
-	if (!file) return;
+	edit: {
+		tags?: string[];
+		contexts?: string[];
+		projects?: string[];
+		body?: string;
+		recurrence?: string | null;
+	}
+): Promise<boolean> {
+	await ready();
+	const { recurrence, ...fields } = edit;
+	const command: Record<string, unknown> = { kind: 'edit' };
+	if (fields.tags) command.tags = fields.tags.filter((tag) => tag !== 'task' && tag !== 'habit');
+	if (fields.contexts) command.contexts = fields.contexts;
+	if (fields.projects) command.projects = fields.projects;
+	if (fields.body !== undefined) command.body = fields.body;
+	if (!(await run(filename, command))) return false;
+	if (recurrence !== undefined) {
+		return run(filename, { kind: 'set_recurrence', rule: recurrence, day: getTodayDate() });
+	}
+	return true;
+}
 
-	const updatedFrontmatter: TaskFrontmatter = {
-		...file.frontmatter,
-		...updates,
-		dateModified: new Date().toISOString()
-	};
+/** Put a task on a day as plain open work (planner drop / schedule picker). */
+export async function scheduleTask(filename: string, day: string): Promise<void> {
+	await ready();
+	await run(filename, {
+		kind: 'edit',
+		floating: false,
+		scheduled: day,
+		start_time: null,
+		planned_duration: null
+	});
+}
 
-	await saveTaskFile(filename, updatedFrontmatter, file.body);
-
-	// Create new Map to trigger Svelte 5 reactivity
-	const newMap = new Map(taskFiles);
-	newMap.set(filename, { frontmatter: updatedFrontmatter, body: file.body });
-	taskFiles = newMap;
+/** Habit settings and notes. Recorded entries and history are untouched. */
+export async function editHabitSettings(
+	filename: string,
+	settings: {
+		kind: 'check' | 'target' | 'limit';
+		goal: number | null;
+		unit: string | null;
+		timesPerWeek: number;
+		body: string;
+	}
+): Promise<boolean> {
+	await ready();
+	const ok = await run(filename, {
+		kind: 'edit_habit',
+		habit_kind: settings.kind,
+		goal: settings.kind === 'check' ? null : settings.goal,
+		unit: settings.unit,
+		target_days_per_week: settings.timesPerWeek
+	});
+	return ok && run(filename, { kind: 'edit', body: settings.body });
 }
 
 /**
- * Update a task's frontmatter and body
+ * Editor save for a task file: the user's own text, written only if the file
+ * still holds `expected` (what the editor opened). A newer file is never
+ * overwritten; the caller must reload. Throws on refusal.
  */
-export async function updateTaskWithBody(
-	filename: string,
-	updates: Partial<TaskFrontmatter>,
-	newBody: string
-): Promise<void> {
-	const file = taskFiles.get(filename);
-	if (!file) return;
-
-	const updatedFrontmatter: TaskFrontmatter = {
-		...file.frontmatter,
-		...updates,
-		dateModified: new Date().toISOString()
-	};
-
-	await saveTaskFile(filename, updatedFrontmatter, newBody);
-
-	// Create new Map to trigger Svelte 5 reactivity
-	const newMap = new Map(taskFiles);
-	newMap.set(filename, { frontmatter: updatedFrontmatter, body: newBody });
-	taskFiles = newMap;
+export async function saveTaskRaw(filename: string, expected: string, raw: string): Promise<void> {
+	await ready();
+	const saved = await coreCall<SavedDocument>({ op: 'replace_raw', id: filename, expected, raw });
+	applyRaw(saved.document?.filename ?? filename, saved.raw);
 }
 
 /**
- * Delete a task
+ * Delete a task outright (no trash: Syncthing versioning is the backup).
  */
 export async function deleteTask(filename: string): Promise<void> {
-	await deleteTaskFile(filename);
-	const newMap = new Map(taskFiles);
-	newMap.delete(filename);
-	taskFiles = newMap;
+	await ready();
+	try {
+		await coreCall({ op: 'delete', id: filename });
+		const newMap = new Map(taskFiles);
+		newMap.delete(filename);
+		taskFiles = newMap;
+	} catch (error) {
+		reportSaveError(error);
+	}
 }
 
 /**
@@ -560,41 +683,30 @@ export async function renameTask(
 	oldFilename: string,
 	newTitle: string
 ): Promise<{ success: boolean; error?: string; newFilename?: string }> {
-	const file = taskFiles.get(oldFilename);
-	if (!file) {
+	await ready();
+	if (!taskFiles.get(oldFilename)) {
 		return { success: false, error: 'Task not found' };
 	}
-
-	const newFilename = generateTaskFilename(newTitle);
-
-	// If filename hasn't changed, nothing to do
-	if (newFilename === oldFilename) {
+	if (generateTaskFilename(newTitle) === oldFilename) {
 		return { success: true, newFilename: oldFilename };
 	}
-
-	// Check if a task with the new filename already exists
-	const tasksDir = await getTasksDir();
-	const newFilePath = await join(tasksDir, newFilename);
-
-	if (await exists(newFilePath)) {
-		return { success: false, error: 'A task with that name already exists' };
+	try {
+		// Exact bytes move to the new name; a title already taken is refused.
+		const renamed = await coreCall<SavedDocument>({ op: 'rename', id: oldFilename, title: newTitle });
+		if (renamed.publication_warning) reportSaveError(renamed.publication_warning);
+		const newFilename = renamed.document?.filename;
+		if (!newFilename) return { success: false, error: 'Renamed, but refresh before editing again' };
+		applyRaw(newFilename, renamed.raw, oldFilename);
+		return { success: true, newFilename };
+	} catch (error) {
+		const message =
+			error instanceof CoreError && error.detail.kind === 'engine' && /conflict/i.test(error.message)
+				? 'A task with that name already exists'
+				: error instanceof Error
+					? error.message
+					: String(error);
+		return { success: false, error: message };
 	}
-
-	// Write to new file
-	const content = serializeMarkdown(file.frontmatter, file.body);
-	await writeTextFile(newFilePath, content);
-
-	// Delete old file
-	const oldFilePath = await join(tasksDir, oldFilename);
-	await remove(oldFilePath);
-
-	// Update in-memory map
-	const newMap = new Map(taskFiles);
-	newMap.delete(oldFilename);
-	newMap.set(newFilename, file);
-	taskFiles = newMap;
-
-	return { success: true, newFilename };
 }
 
 /**
@@ -607,25 +719,8 @@ export async function markTaskComplete(
 	filename: string,
 	date: string = getTodayDate()
 ): Promise<void> {
-	const file = taskFiles.get(filename);
-	if (!file) return;
-
-	const fm = file.frontmatter;
-
-	if (fm.recurrence) {
-		// For recurring tasks, use the instance service (handles active_instances too)
-		completeInstance(fm, date);
-	} else {
-		// For non-recurring tasks, add to complete_instances and clear scheduled
-		if (!fm.complete_instances.includes(date)) {
-			fm.complete_instances = [...fm.complete_instances, date];
-		}
-		fm.scheduled = null;
-		fm.dateModified = new Date().toISOString();
-	}
-
-	await saveTaskFile(filename, fm, file.body);
-	taskFiles = new Map(taskFiles).set(filename, { frontmatter: fm, body: file.body });
+	await ready();
+	await run(filename, { kind: 'complete', date });
 }
 
 /**
@@ -637,73 +732,39 @@ export async function markTaskIncomplete(
 	filename: string,
 	date: string = getTodayDate()
 ): Promise<void> {
-	const file = taskFiles.get(filename);
-	if (!file) return;
-
-	const fm = file.frontmatter;
-
-	if (fm.recurrence) {
-		// For recurring tasks, use the instance service
-		uncompleteInstance(fm, date);
-	} else {
-		// For non-recurring tasks, remove from complete_instances
-		fm.complete_instances = fm.complete_instances.filter(d => d !== date);
-		fm.dateModified = new Date().toISOString();
-	}
-
-	await saveTaskFile(filename, fm, file.body);
-	taskFiles = new Map(taskFiles).set(filename, { frontmatter: fm, body: file.body });
+	await ready();
+	// Durable: works after restart. Recurring rows reopen only this occurrence.
+	await run(filename, { kind: 'uncomplete', date });
 }
 
 /**
- * Skip a recurring task instance
+ * Reschedule a one-off task to a new day.
  */
-export async function skipTaskInstance(
-	filename: string,
-	date: string = getTodayDate()
-): Promise<void> {
-	const file = taskFiles.get(filename);
-	if (!file || !file.frontmatter.recurrence) return;
-
-	skipInstance(file.frontmatter, date);
-	await saveTaskFile(filename, file.frontmatter, file.body);
-	taskFiles = new Map(taskFiles).set(filename, file);
+export async function rescheduleTask(filename: string, newDate: string): Promise<void> {
+	await ready();
+	await run(filename, { kind: 'move', instance_date: null, target: newDate });
 }
 
 /**
- * Reschedule a task (series-level, sets scheduled date)
- */
-export async function rescheduleTask(
-	filename: string,
-	newDate: string
-): Promise<void> {
-	await updateTask(filename, { scheduled: newDate });
-}
-
-/**
- * Reschedule a single recurring instance to a new date
+ * Move one recurring occurrence. A resolved occurrence reopens (only that one);
+ * the rule and every other completion/skip stay. One-offs move as a whole.
  */
 export async function rescheduleInstance(
 	filename: string,
 	instanceDate: string,
 	newDate: string
 ): Promise<void> {
-	const file = taskFiles.get(filename);
-	if (!file) return;
-
-	const fm = file.frontmatter;
-	if (!fm.recurrence) {
-		// Not recurring — fall back to regular reschedule
-		await rescheduleTask(filename, newDate);
-		return;
-	}
-
-	const updatedMap = { ...fm.rescheduled_instances, [instanceDate]: newDate };
-	await updateTask(filename, { rescheduled_instances: updatedMap });
+	await ready();
+	const recurring = Boolean(taskFiles.get(filename)?.frontmatter.recurrence);
+	await run(filename, {
+		kind: 'move',
+		instance_date: recurring ? instanceDate : null,
+		target: newDate
+	});
 }
 
 /**
- * Update a task's time block (for weekly planner drag/resize)
+ * Update a task's time block (for weekly planner drag/resize). `null` clears.
  */
 export async function updateTaskTimeBlock(
 	filename: string,
@@ -711,11 +772,17 @@ export async function updateTaskTimeBlock(
 	startTime: string | null,
 	plannedDuration: number | null
 ): Promise<void> {
-	await updateTask(filename, { scheduled, startTime, plannedDuration });
+	await ready();
+	await run(filename, {
+		kind: 'edit',
+		scheduled,
+		start_time: startTime,
+		planned_duration: plannedDuration
+	});
 }
 
 /**
- * Log time for a task
+ * Log a time session on a chosen day (repeat calls add separate sessions).
  */
 export async function logTime(
 	filename: string,
@@ -723,61 +790,24 @@ export async function logTime(
 	minutes: number,
 	note?: string
 ): Promise<void> {
-	const file = taskFiles.get(filename);
-	if (!file) return;
-
-	const entry: TimeEntry = {
-		date,
-		minutes,
-		note: note || null,
-		createdAt: new Date().toISOString()
-	};
-
-	const updatedEntries = [...file.frontmatter.timeEntries, entry];
-	await updateTask(filename, { timeEntries: updatedEntries });
+	await ready();
+	await run(filename, { kind: 'append_time', date, minutes, note: note || null });
 }
 
 /**
- * Log a habit entry value and auto-complete/uncomplete based on goal
+ * Record a numeric habit value for a day. The entry is the truth for
+ * target/limit completion; completion ledgers are not rewritten. A value of 0
+ * is data (a met limit), distinct from `clearHabitEntry`.
  */
-export async function logHabitEntry(
-	filename: string,
-	date: string,
-	value: number
-): Promise<void> {
-	const file = taskFiles.get(filename);
-	if (!file) return;
+export async function logHabitEntry(filename: string, date: string, value: number): Promise<void> {
+	await ready();
+	await run(filename, { kind: 'habit_value', date, value });
+}
 
-	const fm = file.frontmatter;
-	const updatedEntries = { ...fm.habit_entries, [date]: value };
-
-	// Determine if this value meets the goal
-	let shouldBeComplete = false;
-	if (fm.habit_type === 'target' && fm.habit_goal !== null) {
-		shouldBeComplete = value >= fm.habit_goal;
-	} else if (fm.habit_type === 'limit' && fm.habit_goal !== null) {
-		shouldBeComplete = value <= fm.habit_goal;
-	}
-
-	const isCurrentlyComplete = fm.complete_instances.includes(date);
-	let updatedCompleteInstances = fm.complete_instances;
-	let updatedActiveInstances = fm.active_instances;
-
-	if (shouldBeComplete && !isCurrentlyComplete) {
-		updatedCompleteInstances = [...fm.complete_instances, date];
-		updatedActiveInstances = fm.active_instances.filter((activeDate) => activeDate !== date);
-	} else if (!shouldBeComplete && isCurrentlyComplete) {
-		updatedCompleteInstances = fm.complete_instances.filter(d => d !== date);
-		updatedActiveInstances = fm.active_instances.includes(date)
-			? fm.active_instances
-			: [...fm.active_instances, date].sort();
-	}
-
-	await updateTask(filename, {
-		habit_entries: updatedEntries,
-		complete_instances: updatedCompleteInstances,
-		active_instances: updatedActiveInstances
-	});
+/** Remove a day's numeric habit value (absent, not zero). */
+export async function clearHabitEntry(filename: string, date: string): Promise<void> {
+	await ready();
+	await run(filename, { kind: 'habit_clear', date });
 }
 
 /**
@@ -795,6 +825,15 @@ export const markdownStore = {
 	get isLoading() { return isLoading; },
 	get hasUnsavedChanges() { return hasUnsavedChanges; },
 	get loadErrors() { return loadErrors; },
+	get saveError() { return saveError; },
+	/** Engine calendar tasks for a visible day; null until ready (use TS fallback). */
+	calendarTasksFor,
+	/** Engine habit states/stats for the current habit query; null until ready. */
+	get habitProjection() { return derivedHabits; },
+	/** Engine total minutes logged on the selected day; null until ready. */
+	get dayTotalMinutes() {
+		return projection && projection.day === selectedDate ? projection.total_minutes : null;
+	},
 	get selectedDate() { return selectedDate; },
 
 	// Derived data (use $derived values for proper reactivity)

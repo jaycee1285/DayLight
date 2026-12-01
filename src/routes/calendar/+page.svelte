@@ -5,7 +5,8 @@
 	import {
 		markdownStore,
 		initializeMarkdownStore,
-		setSelectedDate
+		setSelectedDate,
+		setCalendarRange
 	} from '$lib/stores/markdown-store.svelte';
 	import { getTodayDate, formatLocalDate } from '$lib/domain/task';
 	import {
@@ -21,7 +22,11 @@
 
 	// Get tasks for the selected date (exclude habits)
 	const allViewTasks = $derived(filterNonHabits(markdownStore.viewTasks));
-	const tasksForDay = $derived(getTasksForDate(allViewTasks, markdownStore.selectedDate));
+	// Engine calendar (B5b) for the visible range; TS only until it answers.
+	function tasksOn(date: string): ViewTask[] {
+		return markdownStore.calendarTasksFor(date) ?? getTasksForDate(allViewTasks, date);
+	}
+	const tasksForDay = $derived(tasksOn(markdownStore.selectedDate));
 
 	// Collapsible state for each day in week view
 	let expandedDays = $state<Set<string>>(new Set([getTodayDate()]));
@@ -35,7 +40,7 @@
 	}
 
 	function getTasksForDateHelper(date: string): ViewTask[] {
-		return getTasksForDate(allViewTasks, date);
+		return tasksOn(date);
 	}
 
 	// Truncate text to roughly 10 characters for month view
@@ -100,8 +105,18 @@
 
 	// Count tasks for a given date
 	function getTaskCount(dateStr: string): number {
-		return getTasksForDate(allViewTasks, dateStr).length;
+		return tasksOn(dateStr).length;
 	}
+
+	// Ask the engine for whatever the current mode shows.
+	$effect(() => {
+		if (viewMode === 'month') {
+			const days = monthDays.filter((day): day is string => day !== null);
+			if (days.length) setCalendarRange(days[0], days[days.length - 1]);
+		} else {
+			setCalendarRange(weekDays[0], weekDays[6]);
+		}
+	});
 
 	// Navigate week or month
 	function navigatePeriod(offset: number) {

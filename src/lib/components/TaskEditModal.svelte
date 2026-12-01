@@ -4,7 +4,7 @@
 	import { rruleToRecurrence, recurrenceToRRule } from '$lib/storage/frontmatter';
 	import { formatLocalDate, getTodayDate } from '$lib/domain/task';
 	import { formatRecurrenceShort } from '$lib/domain/recurrence';
-	import { updateTaskWithBody, renameTask } from '$lib/stores/markdown-store.svelte';
+	import { editTaskDetails, renameTask, markdownStore } from '$lib/stores/markdown-store.svelte';
 	import RecurrenceEditor from './RecurrenceEditor.svelte';
 	import Sheet from './Sheet.svelte';
 
@@ -159,24 +159,22 @@
 			currentFilename = result.newFilename!;
 		}
 
-		const updates: Record<string, unknown> = {
-			tags: ['task', ...tags],
-			projects
-		};
-
-		// If recurrence was removed, clear recurrence fields and future active_instances
-		if (recurrenceRemoved) {
-			updates.recurrence = null;
-			updates.recurrence_anchor = 'scheduled';
-			const today = getTodayDate();
-			updates.active_instances = task.frontmatter.active_instances.filter(d => d <= today);
-			updates.scheduled = today;
-		} else if (editedRecurrence) {
-			updates.recurrence = recurrenceToRRule(editedRecurrence);
-			updates.recurrence_anchor = 'scheduled';
+		// Recurrence: removing keeps completed history and schedules today (engine
+		// SetRecurrence); a new rule keeps existing completions/skips.
+		const saved = await editTaskDetails(currentFilename, {
+			tags,
+			projects,
+			body: taskInfo,
+			recurrence: recurrenceRemoved
+				? null
+				: editedRecurrence
+					? recurrenceToRRule(editedRecurrence)
+					: undefined
+		});
+		if (!saved) {
+			titleError = markdownStore.saveError ?? 'Save failed';
+			return;
 		}
-
-		await updateTaskWithBody(currentFilename, updates, taskInfo);
 		onclose();
 	}
 
