@@ -5,6 +5,7 @@ use crate::app::App;
 use crate::dates::{day_name, iso_day_name};
 use crate::engine::{DaySnapshot, Group, Row};
 use crate::prompt;
+use crate::suggest::LabelFilter;
 use crate::theme;
 use chrono::{Duration, NaiveDate};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -30,6 +31,8 @@ pub struct TodayState {
     /// Now and Past open (Past is the accountability debt); Upcoming and
     /// Wrapped collapsed with their counts visible.
     expanded: [bool; 4],
+    /// `#` picked a label: only rows carrying it are listed.
+    pub filter: Option<LabelFilter>,
 }
 
 fn slot(group: Group) -> usize {
@@ -43,6 +46,7 @@ impl TodayState {
             snapshot: None,
             cursor: 0,
             expanded: [true, true, false, false],
+            filter: None,
         }
     }
 
@@ -54,8 +58,17 @@ impl TodayState {
         self.snapshot.as_ref().map_or(&[], |s| s.rows.as_slice())
     }
 
+    fn shown(&self, row: &Row) -> bool {
+        self.filter
+            .as_ref()
+            .is_none_or(|filter| filter.matches(row))
+    }
+
     pub fn count(&self, group: Group) -> usize {
-        self.rows().iter().filter(|r| r.group == group).count()
+        self.rows()
+            .iter()
+            .filter(|r| r.group == group && self.shown(r))
+            .count()
     }
 
     pub fn is_expanded(&self, group: Group) -> bool {
@@ -68,7 +81,7 @@ impl TodayState {
             items.push(Item::Header(group));
             if self.is_expanded(group) {
                 for (index, row) in self.rows().iter().enumerate() {
-                    if row.group == group {
+                    if row.group == group && self.shown(row) {
                         items.push(Item::Row(index));
                     }
                 }
@@ -292,11 +305,27 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(title_line(state, &app.context, app.clock.today(), width)),
         Rect { height: 1, ..area },
     );
-    let body = Rect {
+    let mut body = Rect {
         y: area.y + 1,
         height: area.height.saturating_sub(1),
         ..area
     };
+    if let Some(filter) = &state.filter
+        && body.height > 1
+    {
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                format!(" filter: {}  (Esc clears)", filter.word()),
+                theme::warning(),
+            )),
+            Rect { height: 1, ..body },
+        );
+        body = Rect {
+            y: body.y + 1,
+            height: body.height - 1,
+            ..body
+        };
+    }
     let rows = usize::from(body.height);
     if rows == 0 {
         return;
@@ -389,6 +418,14 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> bool {
             _ => toggle_complete(app),
         },
         KeyCode::Char('a') => crate::create::open_task(app),
+        KeyCode::Char('e') => crate::create::open_edit_task(app),
+        KeyCode::Char('#') => prompt::open_labels(app),
+        KeyCode::Esc => {
+            if app.today.filter.take().is_some() {
+                app.today.cursor = 0;
+                app.info("filter cleared");
+            }
+        }
         KeyCode::Char('m') => prompt::open_move(app),
         KeyCode::Char('c') => prompt::open_context(app),
         // Time-log stepper; `L` opens it with "and complete" already on.

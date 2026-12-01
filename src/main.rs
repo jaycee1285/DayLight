@@ -8,6 +8,7 @@ mod engine;
 mod habits;
 mod keys;
 mod prompt;
+mod suggest;
 mod theme;
 mod today;
 mod ui;

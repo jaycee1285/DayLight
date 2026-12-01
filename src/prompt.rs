@@ -75,12 +75,21 @@ pub struct ContextPrompt {
     pub text: String,
 }
 
+/// The `#` popup: every known label with its count, filtered by typing.
+#[derive(Clone, Debug)]
+pub struct LabelPopup {
+    catalog: crate::suggest::Catalog,
+    pub typed: String,
+    pub cursor: usize,
+}
+
 #[derive(Clone, Debug)]
 pub enum Prompt {
     Log(LogPrompt),
     Number(NumberPrompt),
     Move(MovePrompt),
     Context(ContextPrompt),
+    Labels(LabelPopup),
     NewTask(Box<crate::create::TaskForm>),
     NewHabit(crate::create::HabitForm),
 }
@@ -191,8 +200,15 @@ pub fn hint(prompt: &Prompt) -> Line<'static> {
             ..
         }) => " enter move  esc back  left/right field  up/down change  or type digits",
         Prompt::Move(_) => " t today  m tomorrow  d pick a date  up/down + enter  esc cancel",
+        Prompt::Labels(_) => " type to filter  up/down choose  enter filter Today  esc cancel",
         Prompt::NewTask(form) if form.picker.is_some() => {
             " enter use date  esc back  left/right field  up/down change  or type digits"
+        }
+        Prompt::NewTask(form) if form.edit.is_some() => {
+            " tab/shift-tab next field  left/right change  enter save  ctrl+d delete  esc cancel"
+        }
+        Prompt::NewHabit(form) if form.edit.is_some() => {
+            " tab/shift-tab next field  left/right change  enter save  ctrl+d delete  esc cancel"
         }
         Prompt::NewTask(_) | Prompt::NewHabit(_) => {
             " tab/shift-tab next field  left/right change  enter create  esc cancel"
@@ -255,6 +271,11 @@ pub fn render(frame: &mut Frame, backdrop: Rect, prompt: &Prompt, today: NaiveDa
             context_lines(ctx),
             7,
         ),
+        Prompt::Labels(popup) => {
+            let lines = label_lines(popup);
+            let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
+            ("Known labels".to_owned(), lines, height)
+        }
         Prompt::NewTask(form) => {
             let (title, lines) = crate::create::task_view(form, today);
             let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
@@ -371,6 +392,96 @@ pub fn picker_lines(picker: &Picker, today: NaiveDate, enter: &str) -> Vec<Line<
     ]
 }
 
+fn label_lines(popup: &LabelPopup) -> Vec<Line<'static>> {
+    let all = popup.catalog.filter_labels(&popup.typed);
+    let mut lines = vec![
+        Line::styled(format!("Filter: {}_", popup.typed), theme::bold()),
+        Line::from(""),
+    ];
+    if all.is_empty() {
+        lines.push(Line::styled("  nothing matches", theme::muted()));
+    }
+    // A window of 12 around the cursor keeps long vocabularies on screen.
+    let shown = 12;
+    let start = popup
+        .cursor
+        .saturating_sub(shown - 1)
+        .min(all.len().saturating_sub(shown));
+    for (index, label) in all.iter().enumerate().skip(start).take(shown) {
+        let text = format!(
+            "{}{:<24} {:>3}",
+            if index == popup.cursor { "▸ " } else { "  " },
+            label.word(),
+            label.count
+        );
+        lines.push(if index == popup.cursor {
+            Line::styled(text, theme::selected())
+        } else {
+            Line::styled(text, theme::bold())
+        });
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::styled(
+        "Enter  Filter Today     Esc  Cancel     +x projects  @x contexts",
+        theme::accent(),
+    ));
+    lines
+}
+
+/// `#` on Today: the known-labels popup.
+pub fn open_labels(app: &mut App) {
+    app.prompt = Some(Prompt::Labels(LabelPopup {
+        catalog: app.catalog(),
+        typed: String::new(),
+        cursor: 0,
+    }));
+}
+
+fn handle_labels(app: &mut App, mut popup: LabelPopup, key: KeyEvent) -> bool {
+    let count = popup.catalog.filter_labels(&popup.typed).len();
+    match key.code {
+        KeyCode::Esc => return true,
+        KeyCode::Up => popup.cursor = popup.cursor.saturating_sub(1),
+        KeyCode::Down => popup.cursor = (popup.cursor + 1).min(count.saturating_sub(1)),
+        KeyCode::PageUp => popup.cursor = popup.cursor.saturating_sub(10),
+        KeyCode::PageDown => popup.cursor = (popup.cursor + 10).min(count.saturating_sub(1)),
+        KeyCode::Backspace => {
+            popup.typed.pop();
+            popup.cursor = 0;
+        }
+        KeyCode::Char(ch)
+            if !key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL) =>
+        {
+            popup.typed.push(ch);
+            popup.cursor = 0;
+        }
+        KeyCode::Enter => {
+            let picked = popup
+                .catalog
+                .filter_labels(&popup.typed)
+                .get(popup.cursor)
+                .map(|label| crate::suggest::LabelFilter {
+                    kind: label.kind,
+                    name: label.name.clone(),
+                });
+            if let Some(filter) = picked {
+                app.info(&format!("filter: {}", filter.word()));
+                app.today.filter = Some(filter);
+                app.today.cursor = 0;
+                return true;
+            }
+        }
+        _ => {
+            app.prompt = Some(Prompt::Labels(popup));
+            return false;
+        }
+    }
+    app.prompt = Some(Prompt::Labels(popup));
+    true
+}
+
 fn context_lines(ctx: &ContextPrompt) -> Vec<Line<'static>> {
     let keep = 56;
     let count = ctx.text.chars().count();
@@ -458,6 +569,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> bool {
         Prompt::Number(number) => handle_number(app, number, key),
         Prompt::Move(mv) => handle_move(app, mv, key),
         Prompt::Context(ctx) => handle_context(app, ctx, key),
+        Prompt::Labels(popup) => handle_labels(app, popup, key),
         Prompt::NewTask(form) => crate::create::handle_task(app, form, key),
         Prompt::NewHabit(form) => crate::create::handle_habit(app, form, key),
     }

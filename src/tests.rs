@@ -53,6 +53,7 @@ impl Fixture {
     fn all_bytes(&self) -> Vec<(String, Vec<u8>)> {
         let mut files: Vec<_> = fs::read_dir(&self.vault)
             .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().path().is_file())
             .map(|entry| {
                 let path = entry.unwrap().path();
                 (
@@ -1220,6 +1221,7 @@ fn every_key_in_the_table_is_handled() {
                 Section::DatePicker => keys(&mut app, "md"),
                 Section::ContextDialog => keys(&mut app, "c"),
                 Section::NewTaskDialog => keys(&mut app, "a"),
+                Section::LabelsDialog => keys(&mut app, "#"),
                 Section::NewHabitDialog => {
                     app.view = crate::app::View::Habits;
                     keys(&mut app, "a");
@@ -1533,4 +1535,533 @@ fn new_habit_check_hides_goal_and_unit_and_target_needs_a_goal() {
     assert_eq!(fx.all_bytes(), before);
     press(&mut app, KeyCode::Esc);
     assert_eq!(fx.all_bytes(), before);
+}
+
+// ---- edit, delete, suggestions, label filter -------------------------------
+
+const DISHES: &str = "---\ntags: [task, home]\nprojects: [House]\ncontexts: [kitchen]\nstatus: open\nscheduled: 2026-11-26\nmystery_key: keep me exactly\ndateModified: 2026-11-20T09:00:00.000Z\n---\nSome body\n";
+const BIWEEKLY: &str = "---\ntags: [task]\nstatus: open\nscheduled: 2026-11-26\nrecurrence: DTSTART:20261126;FREQ=WEEKLY;INTERVAL=2;BYDAY=TH,FR\nmystery_key: weekly\n---\n";
+const CUSTOM: &str = "---\ntags: [task, chore]\nstatus: open\nscheduled: 2026-11-26\nrecurrence: DTSTART:20261101;FREQ=DAILY;UNTIL=20271231\n---\n";
+const SOMEDAY: &str = "---\ntags: [task]\nstatus: float\nmystery_key: later\n---\n";
+
+fn edit_fixture() -> Fixture {
+    let fx = habit_fixture();
+    for (name, body) in [
+        ("Dishes.md", DISHES),
+        ("Biweekly.md", BIWEEKLY),
+        ("Custom.md", CUSTOM),
+        ("Someday thing.md", SOMEDAY),
+    ] {
+        fs::write(Path::new(&fx.vault).join(name), body).unwrap();
+    }
+    fx
+}
+
+fn ctrl_d(app: &mut App) {
+    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+}
+
+/// Lines present in one text and not the other, ignoring `dateModified`.
+fn diff_lines(before: &str, after: &str) -> Vec<String> {
+    let keep = |line: &&str| !line.starts_with("dateModified");
+    let (a, b): (Vec<&str>, Vec<&str>) = (
+        before.lines().filter(keep).collect(),
+        after.lines().filter(keep).collect(),
+    );
+    let mut out: Vec<String> = a
+        .iter()
+        .filter(|line| !b.contains(line))
+        .map(|line| format!("-{line}"))
+        .collect();
+    out.extend(
+        b.iter()
+            .filter(|line| !a.contains(line))
+            .map(|line| format!("+{line}")),
+    );
+    out
+}
+
+/// Open the collapsed Upcoming and Wrapped groups (bottom one first).
+fn expand_all(app: &mut App) {
+    for group in [
+        crate::engine::Group::Wrapped,
+        crate::engine::Group::Upcoming,
+    ] {
+        let at = app
+            .today
+            .items()
+            .iter()
+            .position(|item| *item == Item::Header(group))
+            .unwrap();
+        app.today.cursor = at;
+        press(app, KeyCode::Right);
+    }
+}
+
+fn open_edit(app: &mut App, title: &str) {
+    select(app, title);
+    keys(app, "e");
+    assert!(app.prompt.is_some(), "e did not open for {title}");
+}
+
+#[test]
+fn rrule_parser_reads_back_exactly_what_the_builder_emits() {
+    use crate::create::{Repeat, build_rrule, parse_rrule};
+    use chrono::Weekday;
+    let day = NaiveDate::from_ymd_opt(2026, 11, 26).unwrap();
+    for (repeat, every, days) in [
+        (Repeat::Daily, 1, vec![]),
+        (Repeat::Daily, 3, vec![]),
+        (Repeat::Weekly, 1, vec![Weekday::Thu]),
+        (
+            Repeat::Weekly,
+            2,
+            vec![Weekday::Mon, Weekday::Wed, Weekday::Sun],
+        ),
+        (Repeat::Monthly, 1, vec![]),
+        (Repeat::Monthly, 12, vec![]),
+        (Repeat::Yearly, 2, vec![]),
+    ] {
+        let rule = build_rrule(day, repeat, every, &days, 26).unwrap();
+        let parts = parse_rrule(&rule).unwrap_or_else(|| panic!("{rule}"));
+        assert_eq!(
+            (parts.start, parts.repeat, parts.every),
+            (day, repeat, every),
+            "{rule}"
+        );
+        let again = build_rrule(
+            parts.start,
+            parts.repeat,
+            parts.every,
+            &parts.days,
+            parts.month_day,
+        )
+        .unwrap();
+        assert_eq!(again, rule, "round trip");
+    }
+    for custom in [
+        "DTSTART:20261101;FREQ=DAILY;UNTIL=20271231",
+        "DTSTART:20261101;FREQ=MONTHLY;BYDAY=1MO",
+        "DTSTART:20261101;FREQ=DAILY;INTERVAL=1",
+        "DTSTART:20261101;FREQ=MONTHLY",
+        "DTSTART:20261101;FREQ=MONTHLY;BYMONTHDAY=32",
+        "DTSTART:20261101;FREQ=DAILY;BYMONTHDAY=5",
+        "DTSTART:20261101;FREQ=WEEKLY",
+        "FREQ=DAILY;DTSTART:20261101",
+        "DTSTART:20261101;FREQ=HOURLY",
+    ] {
+        assert!(parse_rrule(custom).is_none(), "{custom} must stay custom");
+    }
+}
+
+#[test]
+fn edit_prefills_from_the_row_and_an_untouched_save_writes_nothing() {
+    let fx = edit_fixture();
+    let mut app = fx.app();
+    app.connect();
+    let before = fx.all_bytes();
+    open_edit(&mut app, "Dishes");
+    let screen = render(&app);
+    assert!(screen.contains("Edit \"Dishes\""), "{screen}");
+    assert!(screen.contains("Dishes_"), "{screen}");
+    assert!(
+        screen.contains("home +House @kitchen_") || screen.contains("home +House @kitchen"),
+        "{screen}"
+    );
+    assert!(screen.contains("Enter  Save"), "{screen}");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.prompt.is_none());
+    assert!(
+        status_text(&app).contains("No changes"),
+        "{}",
+        status_text(&app)
+    );
+    assert_eq!(fx.all_bytes(), before);
+
+    // Rule -> form -> the same rule: an untouched recurring save writes nothing.
+    open_edit(&mut app, "Biweekly");
+    let screen = render(&app);
+    assert!(
+        screen.contains("Every 2 weeks") && screen.contains("[Th]") && screen.contains("[Fr]"),
+        "{screen}"
+    );
+    assert!(!screen.contains("[Mo]"), "{screen}");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(fx.all_bytes(), before);
+
+    // Someday prefills When from `floating`.
+    expand_all(&mut app);
+    open_edit(&mut app, "Someday thing");
+    let screen = render(&app);
+    assert!(screen.contains("Someday"), "{screen}");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(fx.all_bytes(), before);
+}
+
+#[test]
+fn edit_writes_only_the_changed_field_and_keeps_unknown_keys() {
+    let fx = edit_fixture();
+    let mut app = fx.app();
+    app.connect();
+    // When: Today -> Tomorrow touches `scheduled` only.
+    let before = file_text(&fx, "Dishes.md");
+    open_edit(&mut app, "Dishes");
+    tab(&mut app, 1);
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Enter);
+    let after = file_text(&fx, "Dishes.md");
+    assert_eq!(
+        diff_lines(&before, &after),
+        vec!["-scheduled: 2026-11-26", "+scheduled: 2026-11-27"]
+    );
+    assert!(after.contains("mystery_key: keep me exactly"));
+    assert!(
+        status_text(&app).starts_with("Saved \"Dishes\""),
+        "{}",
+        status_text(&app)
+    );
+
+    // Labels: only the projects list changes, tags and contexts stay.
+    let before = after;
+    app.show_day(NaiveDate::from_ymd_opt(2026, 11, 27).unwrap());
+    open_edit(&mut app, "Dishes");
+    tab(&mut app, 3); // Title, When, Repeat, Labels
+    keys(&mut app, " +Chores");
+    press(&mut app, KeyCode::Enter);
+    let after = file_text(&fx, "Dishes.md");
+    let line = |text: &str, key: &str| text.lines().find(|l| l.starts_with(key)).map(str::to_owned);
+    for key in ["tags:", "contexts:", "scheduled:", "status:"] {
+        assert_eq!(
+            line(&before, key),
+            line(&after, key),
+            "{key} must not change"
+        );
+    }
+    assert_ne!(line(&before, "projects:"), line(&after, "projects:"));
+    assert!(after.contains("Chores") && after.contains("House"));
+    assert!(after.contains("mystery_key: keep me exactly"));
+    // Undo takes back just that write.
+    keys(&mut app, "u");
+    assert_eq!(
+        diff_lines(&before, &file_text(&fx, "Dishes.md")),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn removing_the_repeat_sends_null_and_u_undoes_only_the_last_change() {
+    let fx = edit_fixture();
+    let mut app = fx.app();
+    app.connect();
+    let before = file_text(&fx, "Stretch daily.md");
+    open_edit(&mut app, "Stretch daily");
+    tab(&mut app, 4); // Title, When, Repeat, Every, Labels
+    keys(&mut app, "fit");
+    // Back to Repeat: Shift-Tab twice reaches Every, Repeat.
+    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::BackTab);
+    press(&mut app, KeyCode::Left); // Daily -> None
+    assert!(render(&app).contains("One-off"), "{}", render(&app));
+    press(&mut app, KeyCode::Enter);
+    let after = file_text(&fx, "Stretch daily.md");
+    assert!(!after.contains("recurrence"), "{after}");
+    assert!(after.contains("fit"), "{after}");
+    // `u` undoes the repeat change only; the label stays.
+    keys(&mut app, "u");
+    let undone = file_text(&fx, "Stretch daily.md");
+    assert!(
+        undone.contains("recurrence: DTSTART:20261101;FREQ=DAILY"),
+        "{undone}"
+    );
+    assert!(undone.contains("fit"), "{undone}");
+    assert_ne!(undone, before);
+}
+
+#[test]
+fn a_custom_rule_is_shown_read_only_and_never_rewritten() {
+    let fx = edit_fixture();
+    let mut app = fx.app();
+    app.connect();
+    let before = file_text(&fx, "Custom.md");
+    open_edit(&mut app, "Custom");
+    let screen = render(&app);
+    assert!(screen.contains("(custom rule, unchanged)"), "{screen}");
+    assert!(!screen.contains("Daily"), "no repeat choices: {screen}");
+    // Another field change must keep the rule line byte for byte.
+    tab(&mut app, 2); // Title, When, Labels (Repeat is skipped)
+    keys(&mut app, "extra");
+    press(&mut app, KeyCode::Enter);
+    let after = file_text(&fx, "Custom.md");
+    assert!(after.contains("recurrence: DTSTART:20261101;FREQ=DAILY;UNTIL=20271231"));
+    assert!(after.contains("extra"));
+    assert_eq!(
+        diff_lines(&before, &after)
+            .iter()
+            .filter(|l| l.contains("recurrence"))
+            .count(),
+        0
+    );
+    // An untouched custom row saves as "no changes".
+    let bytes = fx.all_bytes();
+    open_edit(&mut app, "Custom");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(fx.all_bytes(), bytes);
+}
+
+#[test]
+fn rename_conflict_shows_the_engine_error_and_stops() {
+    let fx = edit_fixture();
+    let mut app = fx.app();
+    app.connect();
+    let before = fx.all_bytes();
+    open_edit(&mut app, "Dishes");
+    for _ in 0..6 {
+        press(&mut app, KeyCode::Backspace);
+    }
+    keys(&mut app, "Write report");
+    tab(&mut app, 1);
+    press(&mut app, KeyCode::Right); // also changes When: must not be written
+    press(&mut app, KeyCode::Enter);
+    assert!(app.prompt.is_some(), "dialog stays open");
+    let screen = render(&app);
+    assert!(
+        screen.contains("! ") && screen.contains("Write report"),
+        "{screen}"
+    );
+    assert_eq!(fx.all_bytes(), before, "nothing written after the conflict");
+
+    // A free title renames, then the later fields land on the new file.
+    press(&mut app, KeyCode::BackTab);
+    for _ in 0..12 {
+        press(&mut app, KeyCode::Backspace);
+    }
+    keys(&mut app, "Wash up");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.prompt.is_none(), "{}", render(&app));
+    assert!(!Path::new(&fx.vault).join("Dishes.md").exists());
+    let moved = file_text(&fx, "Wash up.md");
+    assert!(moved.contains("scheduled: 2026-11-27"), "{moved}");
+    assert!(moved.contains("mystery_key: keep me exactly"), "{moved}");
+    assert!(status_text(&app).starts_with("Saved \"Wash up\""));
+}
+
+#[test]
+fn delete_asks_and_only_y_removes_the_file() {
+    let fx = edit_fixture();
+    let mut app = fx.app();
+    app.connect();
+    let before = fx.all_bytes();
+    open_edit(&mut app, "Dishes");
+    ctrl_d(&mut app);
+    assert!(
+        render(&app).contains("Delete \"Dishes\"? y/n"),
+        "{}",
+        render(&app)
+    );
+    keys(&mut app, "n");
+    assert!(app.prompt.is_some());
+    assert_eq!(fx.all_bytes(), before);
+    // The Delete line with Enter asks the same question.
+    tab(&mut app, 4); // Title, When, Repeat, Labels, Delete
+    press(&mut app, KeyCode::Enter);
+    assert!(render(&app).contains("y/n"), "{}", render(&app));
+    keys(&mut app, "y");
+    assert!(app.prompt.is_none());
+    assert!(!Path::new(&fx.vault).join("Dishes.md").exists());
+    assert_eq!(status_text(&app), "Deleted \"Dishes\" (not undoable)");
+    keys(&mut app, "u");
+    assert!(
+        status_text(&app).contains("nothing to undo"),
+        "{}",
+        status_text(&app)
+    );
+    assert!(!Path::new(&fx.vault).join("Dishes.md").exists());
+
+    // Esc at the question also keeps the file.
+    open_edit(&mut app, "Write report");
+    ctrl_d(&mut app);
+    press(&mut app, KeyCode::Esc);
+    assert!(app.prompt.is_some());
+    assert!(Path::new(&fx.vault).join("Write report.md").exists());
+}
+
+#[test]
+fn habit_edit_changes_settings_and_never_touches_entries() {
+    let fx = edit_fixture();
+    let mut app = habits_app(&fx);
+    let before = file_text(&fx, "Cigs.md");
+    select_habit(&mut app, "Cigs");
+    keys(&mut app, "e");
+    let screen = render(&app);
+    assert!(screen.contains("Edit habit \"Cigs\""), "{screen}");
+    assert!(
+        screen.contains("Cigs_") && screen.contains("Goal    4") && screen.contains("Unit    cigs"),
+        "{screen}"
+    );
+    // Goal 4 -> 6, days 7 -> 5.
+    tab(&mut app, 2);
+    press(&mut app, KeyCode::Backspace);
+    keys(&mut app, "6");
+    tab(&mut app, 2);
+    press(&mut app, KeyCode::Left);
+    press(&mut app, KeyCode::Left);
+    press(&mut app, KeyCode::Enter);
+    let after = file_text(&fx, "Cigs.md");
+    let entries = |text: &str| {
+        text.lines()
+            .find(|l| l.starts_with("habit_entries"))
+            .map(str::to_owned)
+    };
+    assert_eq!(entries(&before), entries(&after));
+    assert!(after.contains("habit_goal: 6"), "{after}");
+    assert!(
+        diff_lines(&before, &after)
+            .iter()
+            .all(|line| !line.contains("habit_entries") && !line.contains("recurrence")),
+        "{:?}",
+        diff_lines(&before, &after)
+    );
+    // Rename keeps the entries too, and the habit can then be deleted.
+    select_habit(&mut app, "Cigs");
+    keys(&mut app, "e");
+    keys(&mut app, "s");
+    press(&mut app, KeyCode::Enter);
+    let renamed = file_text(&fx, "Cigss.md");
+    assert_eq!(entries(&renamed), entries(&before));
+    assert!(!Path::new(&fx.vault).join("Cigs.md").exists());
+    select_habit(&mut app, "Cigss");
+    keys(&mut app, "e");
+    ctrl_d(&mut app);
+    keys(&mut app, "y");
+    assert!(!Path::new(&fx.vault).join("Cigss.md").exists());
+    assert_eq!(status_text(&app), "Deleted \"Cigss\" (not undoable)");
+}
+
+#[test]
+fn title_suggestions_list_matches_and_picking_shows_the_reuse_hint() {
+    let fx = edit_fixture();
+    let mut app = fx.app();
+    app.connect();
+    keys(&mut app, "a");
+    keys(&mut app, "DISH");
+    let screen = render(&app);
+    assert!(
+        screen.contains("Dishes"),
+        "case-insensitive contains: {screen}"
+    );
+    assert!(!screen.contains("exists:"), "{screen}");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    let screen = render(&app);
+    assert!(screen.contains("Title   Dishes_"), "{screen}");
+    assert!(
+        screen.contains("exists: will be reused (history kept)"),
+        "{screen}"
+    );
+    assert!(
+        app.prompt.is_some(),
+        "Enter in the list picks, it does not create"
+    );
+
+    // A repeating task and a habit are taken.
+    for _ in 0..6 {
+        press(&mut app, KeyCode::Backspace);
+    }
+    keys(&mut app, "stretch d");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        render(&app).contains("taken by a repeating task/habit"),
+        "{}",
+        render(&app)
+    );
+    for _ in 0..13 {
+        press(&mut app, KeyCode::Backspace);
+    }
+    keys(&mut app, "cig");
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        render(&app).contains("taken by a repeating task/habit"),
+        "{}",
+        render(&app)
+    );
+
+    // At most six, and no match means no list (Down then moves the field).
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Backspace);
+    }
+    keys(&mut app, "zzzz");
+    press(&mut app, KeyCode::Down);
+    assert!(render(&app).contains("▸ When"), "{}", render(&app));
+}
+
+#[test]
+fn label_autocomplete_inserts_the_word_and_a_space() {
+    let fx = edit_fixture();
+    let mut app = fx.app();
+    app.connect();
+    keys(&mut app, "a");
+    keys(&mut app, "Plan");
+    tab(&mut app, 3); // Title, When, Repeat, Labels
+    keys(&mut app, "home +Ho");
+    let screen = render(&app);
+    assert!(
+        screen.contains("+House") && screen.contains("(1)"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    let screen = render(&app);
+    assert!(screen.contains("Labels  home +House _"), "{screen}");
+    // `@` lists contexts, Tab inserts too.
+    keys(&mut app, "@");
+    assert!(render(&app).contains("@kitchen"), "{}", render(&app));
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Tab);
+    assert!(
+        render(&app).contains("home +House @kitchen _"),
+        "{}",
+        render(&app)
+    );
+    press(&mut app, KeyCode::Enter);
+    let created = file_text(&fx, "Plan.md");
+    assert!(
+        created.contains("House") && created.contains("kitchen"),
+        "{created}"
+    );
+}
+
+#[test]
+fn hash_filters_today_to_one_label_and_esc_clears_it() {
+    let fx = edit_fixture();
+    let mut app = fx.app();
+    app.connect();
+    keys(&mut app, "#");
+    let screen = render(&app);
+    assert!(
+        screen.contains("Known labels")
+            && screen.contains("+House")
+            && screen.contains("@kitchen")
+            && screen.contains("home"),
+        "{screen}"
+    );
+    keys(&mut app, "+hou");
+    assert!(!render(&app).contains("@kitchen"));
+    press(&mut app, KeyCode::Enter);
+    assert!(app.prompt.is_none());
+    let screen = render(&app);
+    assert!(screen.contains("filter: +House  (Esc clears)"), "{screen}");
+    assert!(screen.contains("Dishes"), "{screen}");
+    assert!(
+        !screen.contains("Write report") && !screen.contains("Stretch daily"),
+        "{screen}"
+    );
+    press(&mut app, KeyCode::Esc);
+    let screen = render(&app);
+    assert!(!screen.contains("filter:"), "{screen}");
+    assert!(
+        screen.contains("Write report") && screen.contains("Dishes"),
+        "{screen}"
+    );
 }

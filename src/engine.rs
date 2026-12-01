@@ -82,6 +82,12 @@ pub struct Row {
     pub completed: bool,
     pub minutes: u64,
     pub tags: Vec<String>,
+    pub projects: Vec<String>,
+    pub contexts: Vec<String>,
+    /// The RRULE string as stored, or `None` for a one-off.
+    pub recurrence: Option<String>,
+    /// Someday: no date, floating.
+    pub floating: bool,
 }
 
 impl Row {
@@ -140,6 +146,8 @@ pub struct HabitRow {
     pub rate: f64,
     pub completed_days: u64,
     pub eligible_days: u64,
+    /// Days per week the habit is expected on (7 = every day).
+    pub target_days: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -169,6 +177,11 @@ fn parse_habit(value: &Value) -> Option<HabitRow> {
         rate: value["rate"].as_f64().unwrap_or(0.0),
         completed_days: value["completed_days"].as_u64().unwrap_or(0),
         eligible_days: value["eligible_days"].as_u64().unwrap_or(0),
+        target_days: value["target_days_per_week"]
+            .as_u64()
+            .and_then(|days| u32::try_from(days).ok())
+            .filter(|days| (1..=7).contains(days))
+            .unwrap_or(7),
     })
 }
 
@@ -202,6 +215,13 @@ fn text(value: &Value) -> Option<String> {
     value.as_str().map(str::to_owned)
 }
 
+fn strings(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| items.iter().filter_map(text).collect())
+        .unwrap_or_default()
+}
+
 fn parse_row(value: &Value) -> Option<Row> {
     Some(Row {
         id: text(&value["id"])?,
@@ -215,10 +235,11 @@ fn parse_row(value: &Value) -> Option<Row> {
         moved: value["moved"].as_bool().unwrap_or(false),
         completed: value["completed"].as_bool().unwrap_or(false),
         minutes: value["minutes"].as_u64().unwrap_or(0),
-        tags: value["tags"]
-            .as_array()
-            .map(|tags| tags.iter().filter_map(text).collect())
-            .unwrap_or_default(),
+        tags: strings(&value["tags"]),
+        projects: strings(&value["projects"]),
+        contexts: strings(&value["contexts"]),
+        recurrence: text(&value["recurrence"]),
+        floating: value["floating"].as_bool().unwrap_or(false),
     })
 }
 
@@ -347,6 +368,20 @@ impl Client {
     pub fn apply(&self, id: &str, command: Value) -> Result<WriteReceipt, String> {
         let result = self.call("apply", json!({"id": id, "command": command}))?;
         receipt(&result)
+    }
+
+    /// Protocol `rename`: the engine writes a new file under the new title and
+    /// removes the old one, so the document id changes. Returns the new id. A
+    /// title held by another file is a `TitleConflict` error.
+    pub fn rename(&self, id: &str, title: &str) -> Result<String, String> {
+        let result = self.call("rename", json!({"id": id, "title": title}))?;
+        text(&result["document"]["id"])
+            .ok_or_else(|| "rename was not published: the old name is kept".to_owned())
+    }
+
+    /// Protocol `delete`: outright removal (Syncthing keeps file versions).
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        self.call("delete", json!({"id": id})).map(|_| ())
     }
 
     /// `add_task` / `add_habit`. The engine decides Created vs Reused; a title

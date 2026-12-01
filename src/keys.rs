@@ -16,10 +16,11 @@ pub enum Section {
     NumberDialog,
     NewTaskDialog,
     NewHabitDialog,
+    LabelsDialog,
 }
 
 impl Section {
-    pub const ALL: [Section; 10] = [
+    pub const ALL: [Section; 11] = [
         Section::Global,
         Section::Today,
         Section::Habits,
@@ -30,6 +31,7 @@ impl Section {
         Section::NumberDialog,
         Section::NewTaskDialog,
         Section::NewHabitDialog,
+        Section::LabelsDialog,
     ];
 
     pub fn title(self) -> &'static str {
@@ -44,6 +46,7 @@ impl Section {
             Section::NumberDialog => "Number dialog",
             Section::NewTaskDialog => "New task dialog",
             Section::NewHabitDialog => "New habit dialog",
+            Section::LabelsDialog => "Known labels popup (#)",
         }
     }
 }
@@ -73,7 +76,7 @@ const fn k(
 }
 
 use Section::{
-    ContextDialog, DatePicker, Global, Habits, LogDialog, MoveDialog, NewHabitDialog,
+    ContextDialog, DatePicker, Global, Habits, LabelsDialog, LogDialog, MoveDialog, NewHabitDialog,
     NewTaskDialog, NumberDialog, Today,
 };
 
@@ -85,7 +88,12 @@ pub const KEYS: &[Key] = &[
         &[KeyCode::F(1), KeyCode::Char('h'), KeyCode::Char('?')],
     ),
     k("Tab", "switch Today / Habits", Global, &[KeyCode::Tab]),
-    k("u", "undo the last change", Global, &[KeyCode::Char('u')]),
+    k(
+        "u",
+        "undo the last change (after an edit: only its last field change; rename and delete cannot be undone)",
+        Global,
+        &[KeyCode::Char('u')],
+    ),
     k("R", "reload from disk", Global, &[KeyCode::Char('R')]),
     k("q / ctrl-c", "quit", Global, &[KeyCode::Char('q')]),
     k(
@@ -135,6 +143,19 @@ pub const KEYS: &[Key] = &[
         &[KeyCode::Char('a')],
     ),
     k(
+        "e",
+        "edit the task: the New task form filled in, titled Edit \"...\"; Enter saves only what changed",
+        Today,
+        &[KeyCode::Char('e')],
+    ),
+    k(
+        "#",
+        "known labels (tags, +projects, @contexts) with counts; Enter on one filters Today",
+        Today,
+        &[KeyCode::Char('#')],
+    ),
+    k("esc", "clear the label filter", Today, &[KeyCode::Esc]),
+    k(
         "m",
         "move the task: opens the Move dialog",
         Today,
@@ -180,6 +201,12 @@ pub const KEYS: &[Key] = &[
         "add a habit: opens the New habit dialog",
         Habits,
         &[KeyCode::Char('a')],
+    ),
+    k(
+        "e",
+        "edit the habit: the New habit form filled in (recorded entries are never touched)",
+        Habits,
+        &[KeyCode::Char('e')],
     ),
     k(
         "+ / -",
@@ -374,8 +401,20 @@ pub const KEYS: &[Key] = &[
         &[KeyCode::Char('x'), KeyCode::Backspace],
     ),
     k(
+        "down / enter",
+        "Title and Labels: down moves into the suggestion list, up leaves it, Enter (Tab under Labels) picks; a picked label is inserted with a trailing space",
+        NewTaskDialog,
+        &[],
+    ),
+    k(
+        "ctrl+d",
+        "edit form only: delete the task (asks y/n; the Delete task line + Enter does the same; not undoable)",
+        NewTaskDialog,
+        &[],
+    ),
+    k(
         "enter",
-        "create the task (a title held by a one-off is reused)",
+        "create the task (a title held by a one-off is reused); in the edit form: save what changed",
         NewTaskDialog,
         &[KeyCode::Enter],
     ),
@@ -404,8 +443,14 @@ pub const KEYS: &[Key] = &[
         &[KeyCode::Char('x'), KeyCode::Backspace],
     ),
     k(
+        "ctrl+d",
+        "edit form only: delete the habit (asks y/n; the Delete habit line + Enter does the same; not undoable)",
+        NewHabitDialog,
+        &[],
+    ),
+    k(
         "enter",
-        "create the habit (Target and Limit need a goal above 0)",
+        "create the habit (Target and Limit need a goal above 0); in the edit form: save what changed",
         NewHabitDialog,
         &[KeyCode::Enter],
     ),
@@ -415,4 +460,23 @@ pub const KEYS: &[Key] = &[
         NewHabitDialog,
         &[KeyCode::Esc],
     ),
+    k(
+        "type / backspace",
+        "filter the list (+x only projects, @x only contexts)",
+        LabelsDialog,
+        &[KeyCode::Char('x'), KeyCode::Backspace],
+    ),
+    k(
+        "up down",
+        "choose a label",
+        LabelsDialog,
+        &[KeyCode::Up, KeyCode::Down],
+    ),
+    k(
+        "enter",
+        "filter Today to rows with that label (Esc on Today clears)",
+        LabelsDialog,
+        &[KeyCode::Enter],
+    ),
+    k("esc", "close the popup", LabelsDialog, &[KeyCode::Esc]),
 ];

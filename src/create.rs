@@ -4,13 +4,15 @@
 //! Enter, and a refused request leaves the dialog open with the error inline.
 use crate::app::App;
 use crate::dates::day_name;
-use crate::engine::HabitKind;
+use crate::engine::{HabitKind, HabitRow, Row};
 use crate::prompt::{Picker, Prompt, picker_lines, resolve_date};
+use crate::suggest::{self, Catalog, TitleKind};
 use crate::theme;
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use daylight_core::creation::parse_capture_labels;
 use ratatui::text::{Line, Span};
-use serde_json::json;
+use serde_json::{Value, json};
 
 // ---------------------------------------------------------------- the rule
 
@@ -63,15 +65,56 @@ const WEEKDAYS: [Weekday; 7] = [
 const DAY_CODES: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 const DAY_SHORT: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 
+/// What the form can show of a repeat rule. Equality is semantic: `days` is
+/// sorted Monday first and empty unless Weekly, `month_day` is 0 unless Monthly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleParts {
+    pub start: NaiveDate,
+    pub repeat: Repeat,
+    pub every: u32,
+    pub days: Vec<Weekday>,
+    pub month_day: u32,
+}
+
+impl RuleParts {
+    pub fn new(
+        start: NaiveDate,
+        repeat: Repeat,
+        every: u32,
+        days: &[Weekday],
+        month_day: u32,
+    ) -> RuleParts {
+        let mut days: Vec<Weekday> = if repeat == Repeat::Weekly {
+            days.to_vec()
+        } else {
+            Vec::new()
+        };
+        days.sort_by_key(|day| day.num_days_from_monday());
+        days.dedup();
+        RuleParts {
+            start,
+            repeat,
+            every,
+            days,
+            month_day: if repeat == Repeat::Monthly {
+                month_day
+            } else {
+                0
+            },
+        }
+    }
+}
+
 /// The one place an RRULE string is built, in the crate dialect
 /// `DTSTART:YYYYMMDD;FREQ=...[;INTERVAL=n][;BYDAY=..][;BYMONTHDAY=n]`.
-/// `days` only matters for Weekly (it must not be empty there). Monthly repeats
-/// on the start date's day of the month. `None` for Repeat::None.
+/// `days` only matters for Weekly (it must not be empty there); `month_day`
+/// (1-31) only for Monthly. `None` for Repeat::None.
 pub fn build_rrule(
     start: NaiveDate,
     repeat: Repeat,
     every: u32,
     days: &[Weekday],
+    month_day: u32,
 ) -> Option<String> {
     let freq = match repeat {
         Repeat::None => return None,
@@ -86,19 +129,80 @@ pub fn build_rrule(
     }
     match repeat {
         Repeat::Weekly => {
-            let mut codes: Vec<usize> = days
+            let codes: Vec<&str> = RuleParts::new(start, repeat, every, days, month_day)
+                .days
                 .iter()
-                .map(|day| day.num_days_from_monday() as usize)
+                .map(|day| DAY_CODES[day.num_days_from_monday() as usize])
                 .collect();
-            codes.sort_unstable();
-            codes.dedup();
-            let codes: Vec<&str> = codes.into_iter().map(|index| DAY_CODES[index]).collect();
             rule.push_str(&format!(";BYDAY={}", codes.join(",")));
         }
-        Repeat::Monthly => rule.push_str(&format!(";BYMONTHDAY={}", start.day())),
+        Repeat::Monthly => rule.push_str(&format!(";BYMONTHDAY={month_day}")),
         _ => {}
     }
     Some(rule)
+}
+
+/// Read a rule the form can show. DTSTART comes first; the other keys may come
+/// in any order and BYDAY in any day order (the crate and old files differ).
+/// Anything the form cannot show (UNTIL, COUNT, BYDAY ordinals, an INTERVAL of
+/// 1, a repeated or misplaced key, BYDAY off Weekly, no BYMONTHDAY on Monthly)
+/// is `None`: it stays a custom rule and is never half-understood or rewritten.
+pub fn parse_rrule(rule: &str) -> Option<RuleParts> {
+    let mut parts = rule.split(';');
+    let start =
+        NaiveDate::parse_from_str(parts.next()?.strip_prefix("DTSTART:")?, "%Y%m%d").ok()?;
+    let (mut repeat, mut every, mut days, mut month_day) = (None, None, None, None);
+    for part in parts {
+        if let Some(freq) = part.strip_prefix("FREQ=") {
+            let found = match freq {
+                "DAILY" => Repeat::Daily,
+                "WEEKLY" => Repeat::Weekly,
+                "MONTHLY" => Repeat::Monthly,
+                "YEARLY" => Repeat::Yearly,
+                _ => return None,
+            };
+            if repeat.replace(found).is_some() {
+                return None;
+            }
+        } else if let Some(count) = part.strip_prefix("INTERVAL=") {
+            if every.replace(count.parse::<u32>().ok()?).is_some() {
+                return None;
+            }
+        } else if let Some(list) = part.strip_prefix("BYDAY=") {
+            let mut found = Vec::new();
+            for code in list.split(',') {
+                let at = DAY_CODES.iter().position(|known| *known == code)?;
+                found.push(WEEKDAYS[at]);
+            }
+            if days.replace(found).is_some() {
+                return None;
+            }
+        } else {
+            let day = part.strip_prefix("BYMONTHDAY=")?;
+            if month_day.replace(day.parse::<u32>().ok()?).is_some() {
+                return None;
+            }
+        }
+    }
+    let repeat = repeat?;
+    let every = every.unwrap_or(1);
+    if !(1..=99).contains(&every) || (every == 1 && rule.contains("INTERVAL=")) {
+        return None;
+    }
+    let shown = match repeat {
+        Repeat::Weekly => days.as_ref().is_some_and(|d| !d.is_empty()) && month_day.is_none(),
+        Repeat::Monthly => days.is_none() && month_day.is_some_and(|d| (1..=31).contains(&d)),
+        _ => days.is_none() && month_day.is_none(),
+    };
+    shown.then(|| {
+        RuleParts::new(
+            start,
+            repeat,
+            every,
+            &days.unwrap_or_default(),
+            month_day.unwrap_or(0),
+        )
+    })
 }
 
 // ---------------------------------------------------------------- task form
@@ -129,8 +233,47 @@ pub enum TaskField {
     When,
     Repeat,
     Every,
+    MonthDay,
     Days,
     Labels,
+    /// Edit only: the `Delete task` line.
+    Delete,
+}
+
+/// What an edit form was opened from; Enter sends only what differs from it.
+#[derive(Clone, Debug)]
+pub struct EditTask {
+    pub id: String,
+    pub title: String,
+    /// (floating, scheduled/effective day) as the row had them.
+    when_key: (bool, Option<NaiveDate>),
+    rule: Option<String>,
+    /// The rule as the form read it; `None` when there was none or it is custom.
+    parts: Option<RuleParts>,
+    tags: Vec<String>,
+    projects: Vec<String>,
+    contexts: Vec<String>,
+}
+
+/// Role tags stay with the file; the Labels field shows the rest.
+fn labels_text(row: &Row) -> String {
+    let tags = row
+        .tags
+        .iter()
+        .filter(|tag| !suggest::is_role_tag(tag))
+        .cloned();
+    let projects = row.projects.iter().map(|name| format!("+{name}"));
+    let contexts = row.contexts.iter().map(|name| format!("@{name}"));
+    tags.chain(projects)
+        .chain(contexts)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn sorted(list: &[String]) -> Vec<String> {
+    let mut list = list.to_vec();
+    list.sort();
+    list
 }
 
 #[derive(Clone, Debug)]
@@ -146,15 +289,34 @@ pub struct TaskForm {
     days: [bool; 7],
     days_touched: bool,
     day_cursor: usize,
+    /// Monthly day of the month. Until touched, the start date's day.
+    month_day: u32,
+    month_day_touched: bool,
+    /// The last key was a digit typed into Day of month.
+    month_typing: bool,
     pub labels: String,
     pub focus: TaskField,
     pub error: Option<String>,
     today: NaiveDate,
+    /// Known titles and labels, for the suggestion lists.
+    catalog: Catalog,
+    /// `Some` when this is the Edit form.
+    pub edit: Option<EditTask>,
+    /// The repeat rule's own DTSTART, until the When choice is changed.
+    rule_start: Option<NaiveDate>,
+    /// A rule the form cannot show: kept as is, never rewritten.
+    custom_rule: Option<String>,
+    when_touched: bool,
+    /// The highlighted suggestion while the cursor is inside the list.
+    list: Option<usize>,
+    /// Set after a pick so the list does not pop straight back up.
+    title_hidden: bool,
+    confirm_delete: bool,
 }
 
 impl TaskForm {
     /// The When choice starts on the viewed day.
-    pub fn new(viewed: NaiveDate, today: NaiveDate) -> TaskForm {
+    pub fn new(viewed: NaiveDate, today: NaiveDate, catalog: Catalog) -> TaskForm {
         let (when, picked) = if viewed == today {
             (When::Today, None)
         } else if viewed == today + Duration::days(1) {
@@ -172,11 +334,88 @@ impl TaskForm {
             days: [false; 7],
             days_touched: false,
             day_cursor: 0,
+            month_day: 1,
+            month_day_touched: false,
+            month_typing: false,
             labels: String::new(),
             focus: TaskField::Title,
             error: None,
             today,
+            catalog,
+            edit: None,
+            rule_start: None,
+            custom_rule: None,
+            when_touched: false,
+            list: None,
+            title_hidden: false,
+            confirm_delete: false,
         }
+    }
+
+    /// The Edit form, filled from a Today row.
+    pub fn from_row(row: &Row, today: NaiveDate, catalog: Catalog) -> TaskForm {
+        let day = row
+            .effective_date
+            .as_deref()
+            .and_then(|iso| NaiveDate::parse_from_str(iso, "%Y-%m-%d").ok());
+        let mut form = TaskForm::new(today, today, catalog);
+        (form.when, form.picked) = match day {
+            None => (When::Someday, None),
+            Some(day) if day == today => (When::Today, None),
+            Some(day) if day == today + Duration::days(1) => (When::Tomorrow, None),
+            Some(day) => (When::Pick, Some(day)),
+        };
+        form.title = row.title.clone();
+        form.labels = labels_text(row);
+        let mut parts = None;
+        if let Some(rule) = &row.recurrence {
+            match parse_rrule(rule) {
+                Some(found) => {
+                    form.repeat = found.repeat;
+                    form.every = found.every;
+                    form.rule_start = Some(found.start);
+                    if found.repeat == Repeat::Weekly {
+                        form.days = std::array::from_fn(|i| found.days.contains(&WEEKDAYS[i]));
+                        form.days_touched = true;
+                        form.day_cursor = found
+                            .days
+                            .first()
+                            .map_or(0, |d| d.num_days_from_monday() as usize);
+                    }
+                    if found.repeat == Repeat::Monthly {
+                        form.month_day = found.month_day;
+                        form.month_day_touched = true;
+                    }
+                    parts = Some(found);
+                }
+                None => form.custom_rule = Some(rule.clone()),
+            }
+        }
+        form.edit = Some(EditTask {
+            id: row.id.clone(),
+            title: row.title.clone(),
+            when_key: (row.floating, day),
+            rule: row.recurrence.clone(),
+            parts,
+            tags: row
+                .tags
+                .iter()
+                .filter(|tag| !suggest::is_role_tag(tag))
+                .cloned()
+                .collect(),
+            projects: row.projects.clone(),
+            contexts: row.contexts.clone(),
+        });
+        form
+    }
+
+    fn own_id(&self) -> Option<&str> {
+        self.edit.as_ref().map(|edit| edit.id.as_str())
+    }
+
+    /// The day a repeat starts on: its own DTSTART until When is changed.
+    fn rule_day(&self) -> Option<NaiveDate> {
+        self.start().map(|day| self.rule_start.unwrap_or(day))
     }
 
     /// The date the task starts on; `None` for Someday.
@@ -198,11 +437,43 @@ impl TaskForm {
                 .filter_map(|(day, on)| on.then_some(*day))
                 .collect()
         } else {
-            self.start()
+            self.rule_day()
                 .map(|start| start.weekday())
                 .into_iter()
                 .collect()
         }
+    }
+
+    /// The day of the month a Monthly repeat lands on; the start date's day
+    /// until the user sets it.
+    pub fn month_day(&self) -> u32 {
+        if self.month_day_touched {
+            self.month_day
+        } else {
+            self.rule_day().map_or(1, |start| start.day())
+        }
+    }
+
+    fn set_month_day(&mut self, day: u32) {
+        self.month_day = day.clamp(1, 31);
+        self.month_day_touched = true;
+    }
+
+    fn bump_month_day(&mut self, up: bool) {
+        let now = self.month_day();
+        self.set_month_day(if up { now + 1 } else { now.saturating_sub(1) });
+    }
+
+    /// Digits typed into Day of month: a second digit follows the first (17).
+    fn type_month_digit(&mut self, digit: u32) {
+        let now = self.month_day();
+        let joined = now * 10 + digit;
+        if self.month_typing && joined <= 31 {
+            self.set_month_day(joined);
+        } else if digit > 0 {
+            self.set_month_day(digit);
+        }
+        self.month_typing = true;
     }
 
     fn day_on(&self, index: usize) -> bool {
@@ -219,14 +490,23 @@ impl TaskForm {
     }
 
     fn fields(&self) -> Vec<TaskField> {
-        let mut fields = vec![TaskField::Title, TaskField::When, TaskField::Repeat];
-        if self.repeat != Repeat::None {
-            fields.push(TaskField::Every);
-        }
-        if self.repeat == Repeat::Weekly {
-            fields.push(TaskField::Days);
+        let mut fields = vec![TaskField::Title, TaskField::When];
+        if self.custom_rule.is_none() {
+            fields.push(TaskField::Repeat);
+            if self.repeat != Repeat::None {
+                fields.push(TaskField::Every);
+            }
+            if self.repeat == Repeat::Weekly {
+                fields.push(TaskField::Days);
+            }
+            if self.repeat == Repeat::Monthly {
+                fields.push(TaskField::MonthDay);
+            }
         }
         fields.push(TaskField::Labels);
+        if self.edit.is_some() {
+            fields.push(TaskField::Delete);
+        }
         fields
     }
 
@@ -235,6 +515,7 @@ impl TaskForm {
         let at = fields.iter().position(|f| *f == self.focus).unwrap_or(0);
         let next = (at as isize + delta).rem_euclid(fields.len() as isize) as usize;
         self.focus = fields[next];
+        self.list = None;
     }
 
     /// The rule for the chosen repeat, or why there is none.
@@ -242,14 +523,34 @@ impl TaskForm {
         if self.repeat == Repeat::None {
             return Ok(None);
         }
-        let Some(start) = self.start() else {
+        let Some(start) = self.rule_day() else {
             return Err("Someday tasks cannot repeat: a repeat needs a start date".into());
         };
         let days = self.weekdays();
         if self.repeat == Repeat::Weekly && days.is_empty() {
             return Err("Pick at least one weekday".into());
         }
-        Ok(build_rrule(start, self.repeat, self.every, &days))
+        Ok(build_rrule(
+            start,
+            self.repeat,
+            self.every,
+            &days,
+            self.month_day(),
+        ))
+    }
+
+    /// The repeat as the form now has it, for comparing with what it opened with.
+    fn parts(&self) -> Option<RuleParts> {
+        if self.repeat == Repeat::None {
+            return None;
+        }
+        Some(RuleParts::new(
+            self.rule_day()?,
+            self.repeat,
+            self.every,
+            &self.weekdays(),
+            self.month_day(),
+        ))
     }
 
     fn preview(&self) -> String {
@@ -257,15 +558,20 @@ impl TaskForm {
             Some(day) => day_name(day, self.today),
             None => "Someday (no date)".to_owned(),
         };
+        if self.custom_rule.is_some() {
+            return format!("→ {when}; repeat: custom rule, unchanged");
+        }
         if self.repeat == Repeat::None {
             return format!("→ One-off, {when}");
         }
-        let Some(start) = self.start() else {
+        let Some(start) = self.rule_day() else {
             return "→ Someday cannot repeat".into();
         };
         let unit = self.repeat.unit();
         let mut text = if self.every > 1 {
             format!("→ Repeats every {} {unit}s", self.every)
+        } else if self.repeat == Repeat::Monthly {
+            "→ Repeats monthly".to_owned()
         } else {
             format!("→ Repeats every {unit}")
         };
@@ -278,7 +584,7 @@ impl TaskForm {
                 }
                 text.push_str(&format!(" on {}", names.join(", ")));
             }
-            Repeat::Monthly => text.push_str(&format!(" on day {}", start.day())),
+            Repeat::Monthly => text.push_str(&format!(" on the {}", ordinal(self.month_day()))),
             _ => {}
         }
         text.push_str(&format!(" starting {}", day_name(start, self.today)));
@@ -290,11 +596,13 @@ impl TaskForm {
         let at = When::ALL.iter().position(|w| *w == self.when).unwrap_or(0);
         let next = (at + if forward { 1 } else { 3 }) % 4;
         self.when = When::ALL[next];
+        self.when_touched = true;
+        self.rule_start = None;
         match self.when {
             When::Pick => {
                 self.picker = Some(Picker::at(self.picked.unwrap_or(self.today)));
             }
-            When::Someday => self.repeat = Repeat::None,
+            When::Someday if self.custom_rule.is_none() => self.repeat = Repeat::None,
             _ => {}
         }
     }
@@ -312,9 +620,65 @@ impl TaskForm {
     }
 }
 
+/// One line in a suggestion list.
+struct Suggestion {
+    /// What a pick puts into the field.
+    text: String,
+    note: String,
+}
+
+impl TaskForm {
+    /// The list under the focused field: titles under Title, labels under Labels.
+    fn suggestions(&self) -> Vec<Suggestion> {
+        match self.focus {
+            TaskField::Title if !self.title_hidden => self
+                .catalog
+                .title_matches(&self.title, self.own_id())
+                .into_iter()
+                .map(|entry| Suggestion {
+                    text: entry.title.clone(),
+                    note: match entry.kind {
+                        TitleKind::OneOff => String::new(),
+                        TitleKind::Taken => "repeating".to_owned(),
+                    },
+                })
+                .collect(),
+            TaskField::Labels => self
+                .catalog
+                .label_matches(suggest::current_word(&self.labels))
+                .into_iter()
+                .map(|label| Suggestion {
+                    text: label.word(),
+                    note: format!("({})", label.count),
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Shown under Title when the typed text is exactly an existing title.
+    fn title_hint(&self) -> Option<&'static str> {
+        let entry = self.catalog.exact_title(&self.title, self.own_id())?;
+        Some(match (self.edit.is_some(), entry.kind) {
+            (true, _) => "taken: another task already has this title (rename is refused)",
+            (false, TitleKind::OneOff) => "exists: will be reused (history kept)",
+            (false, TitleKind::Taken) => "taken by a repeating task/habit",
+        })
+    }
+}
+
 /// `a` on Today: the New task dialog, starting on the viewed day.
 pub fn open_task(app: &mut App) {
-    let form = TaskForm::new(app.today.day, app.clock.today());
+    let form = TaskForm::new(app.today.day, app.clock.today(), app.catalog());
+    app.prompt = Some(Prompt::NewTask(Box::new(form)));
+}
+
+/// `e` on a Today row: the same form, filled from the row.
+pub fn open_edit_task(app: &mut App) {
+    let Some(row) = app.today.selected_row().cloned() else {
+        return;
+    };
+    let form = TaskForm::from_row(&row, app.clock.today(), app.catalog());
     app.prompt = Some(Prompt::NewTask(Box::new(form)));
 }
 
@@ -345,6 +709,8 @@ pub fn handle_task(app: &mut App, mut form: Box<TaskForm>, key: KeyEvent) -> boo
             KeyCode::Enter => {
                 form.picked = Some(resolve_date(picker.month, picker.day, today));
                 form.picker = None;
+                form.when_touched = true;
+                form.rule_start = None;
             }
             KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => picker.switch(),
             KeyCode::Up => picker.bump(true),
@@ -358,18 +724,35 @@ pub fn handle_task(app: &mut App, mut form: Box<TaskForm>, key: KeyEvent) -> boo
         app.prompt = Some(Prompt::NewTask(form));
         return true;
     }
+    if form.confirm_delete {
+        return handle_task_delete(app, form, key);
+    }
+    if key.code == KeyCode::Char('d') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        let editing = form.edit.is_some();
+        form.confirm_delete = editing;
+        app.prompt = Some(Prompt::NewTask(form));
+        return editing;
+    }
+    if let Some(at) = form.list {
+        return handle_list(app, form, at, key);
+    }
     let focus = form.focus;
+    let typing = std::mem::take(&mut form.month_typing);
     let mut handled = true;
     match key.code {
         KeyCode::Esc => {
             app.info("Cancelled, nothing written");
             return true;
         }
+        KeyCode::Enter if focus == TaskField::Delete => form.confirm_delete = true,
         KeyCode::Enter => return submit_task(app, form),
         KeyCode::Tab => form.move_focus(1),
         KeyCode::BackTab => form.move_focus(-1),
+        KeyCode::Down if !form.suggestions().is_empty() => form.list = Some(0),
         KeyCode::Up if focus == TaskField::Every => form.every = (form.every + 1).min(99),
         KeyCode::Down if focus == TaskField::Every => form.every = (form.every - 1).max(1),
+        KeyCode::Up if focus == TaskField::MonthDay => form.bump_month_day(true),
+        KeyCode::Down if focus == TaskField::MonthDay => form.bump_month_day(false),
         KeyCode::Up => form.move_focus(-1),
         KeyCode::Down => form.move_focus(1),
         KeyCode::Left | KeyCode::Right => {
@@ -384,15 +767,26 @@ pub fn handle_task(app: &mut App, mut form: Box<TaskForm>, key: KeyEvent) -> boo
                         (form.every - 1).max(1)
                     }
                 }
+                TaskField::MonthDay => form.bump_month_day(forward),
                 TaskField::Days => {
                     form.day_cursor = (form.day_cursor + if forward { 1 } else { 6 }) % 7;
                 }
-                TaskField::Title | TaskField::Labels => {}
+                TaskField::Title | TaskField::Labels | TaskField::Delete => {}
             }
         }
         _ => match focus {
-            TaskField::Title => handled = text_input(&mut form.title, key),
+            TaskField::Title => {
+                handled = text_input(&mut form.title, key);
+                form.title_hidden = false;
+            }
             TaskField::Labels => handled = text_input(&mut form.labels, key),
+            TaskField::MonthDay => match key.code {
+                KeyCode::Char(ch) if ch.is_ascii_digit() => {
+                    form.month_typing = typing;
+                    form.type_month_digit(ch.to_digit(10).unwrap_or(0));
+                }
+                _ => handled = false,
+            },
             TaskField::Days => {
                 let index = match key.code {
                     KeyCode::Char(' ') => Some(form.day_cursor),
@@ -422,7 +816,181 @@ pub fn handle_task(app: &mut App, mut form: Box<TaskForm>, key: KeyEvent) -> boo
     handled
 }
 
+/// Keys while the cursor is inside a suggestion list: arrows move, Enter picks
+/// (Tab too under Labels), Esc leaves the list, any other key goes back to the field.
+fn handle_list(app: &mut App, mut form: Box<TaskForm>, at: usize, key: KeyEvent) -> bool {
+    let items = form.suggestions();
+    if items.is_empty() {
+        form.list = None;
+        return handle_task(app, form, key);
+    }
+    let last = items.len() - 1;
+    match key.code {
+        KeyCode::Up => form.list = at.checked_sub(1),
+        KeyCode::Down => form.list = Some((at + 1).min(last)),
+        KeyCode::Esc => form.list = None,
+        KeyCode::Enter | KeyCode::Tab
+            if key.code == KeyCode::Enter || form.focus == TaskField::Labels =>
+        {
+            let text = items[at.min(last)].text.clone();
+            if form.focus == TaskField::Title {
+                form.title = text;
+                form.title_hidden = true;
+            } else {
+                suggest::insert_word(&mut form.labels, &text);
+            }
+            form.list = None;
+        }
+        _ => {
+            form.list = None;
+            return handle_task(app, form, key);
+        }
+    }
+    app.prompt = Some(Prompt::NewTask(form));
+    true
+}
+
+/// `Delete "X"? y/n`: only `y` removes the file.
+fn handle_task_delete(app: &mut App, mut form: Box<TaskForm>, key: KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Char('y' | 'Y') => {
+            let Some(edit) = form.edit.clone() else {
+                return false;
+            };
+            if let Err(message) = app.delete_document(&edit.id, &edit.title) {
+                form.confirm_delete = false;
+                form.error = Some(message);
+                app.prompt = Some(Prompt::NewTask(form));
+            }
+            true
+        }
+        KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+            form.confirm_delete = false;
+            app.prompt = Some(Prompt::NewTask(form));
+            true
+        }
+        _ => {
+            app.prompt = Some(Prompt::NewTask(form));
+            false
+        }
+    }
+}
+
+fn submit_edit(app: &mut App, mut form: Box<TaskForm>) -> bool {
+    let Some(mut edit) = form.edit.clone() else {
+        return false;
+    };
+    let title = form.title.trim().to_owned();
+    let rule = if form.custom_rule.is_some() {
+        Ok(edit.rule.clone())
+    } else {
+        form.rule()
+    };
+    let problem = if title.is_empty() {
+        Some("Type a title first".to_owned())
+    } else {
+        rule.clone().err()
+    };
+    if let Some(message) = problem {
+        form.error = Some(message);
+        app.prompt = Some(Prompt::NewTask(form));
+        return true;
+    }
+    let rule = rule.unwrap_or(None);
+    let labels = parse_capture_labels(&form.labels);
+    let when_key = (form.when == When::Someday, form.start());
+    let mut fields = serde_json::Map::new();
+    if form.when_touched && when_key != edit.when_key {
+        fields.insert(
+            "scheduled".into(),
+            when_key.1.map_or(Value::Null, |day| json!(day.to_string())),
+        );
+        if when_key.0 != edit.when_key.0 {
+            fields.insert("floating".into(), json!(when_key.0));
+        }
+    }
+    for (key, now, was) in [
+        ("tags", &labels.tags, &edit.tags),
+        ("projects", &labels.projects, &edit.projects),
+        ("contexts", &labels.contexts, &edit.contexts),
+    ] {
+        if sorted(now) != sorted(was) {
+            fields.insert(key.into(), json!(now));
+        }
+    }
+    // Semantic, not textual: BYDAY=SA,TU read and shown untouched is no change.
+    let rule_changed = form.custom_rule.is_none() && form.parts() != edit.parts;
+    if title == edit.title && fields.is_empty() && !rule_changed {
+        app.info("No changes, nothing written");
+        return true;
+    }
+
+    // Rename first (it changes the file's id), then the field edit, then the
+    // repeat. A failure keeps the dialog open and remembers what already landed.
+    let mut result = Ok(());
+    if title != edit.title {
+        match app.rename_document(&edit.id, &title) {
+            Ok(id) => {
+                edit.id = id;
+                edit.title = title.clone();
+            }
+            Err(message) => result = Err(message),
+        }
+    }
+    if result.is_ok() && !fields.is_empty() {
+        let mut command = fields.clone();
+        command.insert("kind".into(), json!("edit"));
+        result = app.write_result(
+            &edit.id,
+            Value::Object(command),
+            &format!("Saved \"{title}\""),
+        );
+        if result.is_ok() {
+            edit.when_key = when_key;
+            edit.tags = labels.tags.clone();
+            edit.projects = labels.projects.clone();
+            edit.contexts = labels.contexts.clone();
+        }
+    }
+    if result.is_ok() && rule_changed {
+        let command = json!({
+            "kind": "set_recurrence",
+            "rule": rule,
+            "day": app.clock.today().to_string(),
+        });
+        let label = if rule.is_some() {
+            format!("Changed the repeat of \"{title}\"")
+        } else {
+            format!("Removed the repeat of \"{title}\"")
+        };
+        result = app.write_result(&edit.id, command, &label);
+        if result.is_ok() {
+            edit.rule = rule;
+        }
+    }
+    match result {
+        Ok(()) => {
+            let undo = if app.last_write.is_some() {
+                " — u to undo"
+            } else {
+                ""
+            };
+            app.info(&format!("Saved \"{title}\"{undo}"));
+        }
+        Err(message) => {
+            app.error(&message);
+            form.edit = Some(edit);
+            form.error = Some(message);
+            app.prompt = Some(Prompt::NewTask(form));
+        }
+    }
+    true
+}
+
 fn submit_task(app: &mut App, mut form: Box<TaskForm>) -> bool {
+    if form.edit.is_some() {
+        return submit_edit(app, form);
+    }
     let title = form.title.trim().to_owned();
     let rule = form.rule();
     let problem = if title.is_empty() {
@@ -461,6 +1029,19 @@ pub enum HabitField {
     Goal,
     Unit,
     Days,
+    /// Edit only: the `Delete habit` line.
+    Delete,
+}
+
+/// What the Edit habit form was opened from.
+#[derive(Clone, Debug)]
+pub struct EditHabit {
+    pub id: String,
+    pub title: String,
+    kind: HabitKind,
+    goal: Option<f64>,
+    unit: String,
+    days: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -472,6 +1053,8 @@ pub struct HabitForm {
     pub days: u32,
     pub focus: HabitField,
     pub error: Option<String>,
+    pub edit: Option<EditHabit>,
+    confirm_delete: bool,
 }
 
 impl HabitForm {
@@ -484,12 +1067,38 @@ impl HabitForm {
             days: 7,
             focus: HabitField::Title,
             error: None,
+            edit: None,
+            confirm_delete: false,
         }
+    }
+
+    /// The Edit habit form, filled from a Habits row.
+    pub fn from_row(row: &HabitRow) -> HabitForm {
+        let mut form = HabitForm::new();
+        form.title = row.title.clone();
+        form.kind = row.kind;
+        if row.kind != HabitKind::Check {
+            form.goal = row
+                .goal
+                .map(crate::habits::format_number)
+                .unwrap_or_default();
+            form.unit = row.unit.clone().unwrap_or_default();
+        }
+        form.days = row.target_days;
+        form.edit = Some(EditHabit {
+            id: row.id.clone(),
+            title: row.title.clone(),
+            kind: row.kind,
+            goal: row.goal,
+            unit: row.unit.clone().unwrap_or_default(),
+            days: row.target_days,
+        });
+        form
     }
 
     /// Goal and Unit are hidden for Check.
     fn fields(&self) -> Vec<HabitField> {
-        if self.kind == HabitKind::Check {
+        let mut fields = if self.kind == HabitKind::Check {
             vec![HabitField::Title, HabitField::Kind, HabitField::Days]
         } else {
             vec![
@@ -499,7 +1108,11 @@ impl HabitForm {
                 HabitField::Unit,
                 HabitField::Days,
             ]
+        };
+        if self.edit.is_some() {
+            fields.push(HabitField::Delete);
         }
+        fields
     }
 
     fn move_focus(&mut self, delta: isize) {
@@ -545,7 +1158,50 @@ pub fn open_habit(app: &mut App) {
     app.prompt = Some(Prompt::NewHabit(HabitForm::new()));
 }
 
+/// `e` on a Habits row: the same form, filled from the row.
+pub fn open_edit_habit(app: &mut App) {
+    let Some(row) = app.habits.selected() else {
+        return;
+    };
+    app.prompt = Some(Prompt::NewHabit(HabitForm::from_row(row)));
+}
+
+/// `Delete "X"? y/n` for the habit form.
+fn handle_habit_delete(app: &mut App, mut form: HabitForm, key: KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Char('y' | 'Y') => {
+            let Some(edit) = form.edit.clone() else {
+                return false;
+            };
+            if let Err(message) = app.delete_document(&edit.id, &edit.title) {
+                form.confirm_delete = false;
+                form.error = Some(message);
+                app.prompt = Some(Prompt::NewHabit(form));
+            }
+            true
+        }
+        KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+            form.confirm_delete = false;
+            app.prompt = Some(Prompt::NewHabit(form));
+            true
+        }
+        _ => {
+            app.prompt = Some(Prompt::NewHabit(form));
+            false
+        }
+    }
+}
+
 pub fn handle_habit(app: &mut App, mut form: HabitForm, key: KeyEvent) -> bool {
+    if form.confirm_delete {
+        return handle_habit_delete(app, form, key);
+    }
+    if key.code == KeyCode::Char('d') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        let editing = form.edit.is_some();
+        form.confirm_delete = editing;
+        app.prompt = Some(Prompt::NewHabit(form));
+        return editing;
+    }
     let focus = form.focus;
     let mut handled = true;
     match key.code {
@@ -553,6 +1209,7 @@ pub fn handle_habit(app: &mut App, mut form: HabitForm, key: KeyEvent) -> bool {
             app.info("Cancelled, nothing written");
             return true;
         }
+        KeyCode::Enter if focus == HabitField::Delete => form.confirm_delete = true,
         KeyCode::Enter => return submit_habit(app, form),
         KeyCode::Tab => form.move_focus(1),
         KeyCode::BackTab => form.move_focus(-1),
@@ -593,7 +1250,85 @@ pub fn handle_habit(app: &mut App, mut form: HabitForm, key: KeyEvent) -> bool {
     handled
 }
 
+fn habit_kind_name(kind: HabitKind) -> &'static str {
+    match kind {
+        HabitKind::Check => "check",
+        HabitKind::Target => "target",
+        HabitKind::Limit => "limit",
+    }
+}
+
+/// Rename if the title changed, then one `edit_habit` if kind, goal, unit or
+/// days changed. Recorded entries are never part of the request.
+fn submit_habit_edit(app: &mut App, mut form: HabitForm, mut edit: EditHabit) -> bool {
+    let title = form.title.trim().to_owned();
+    let check = form.kind == HabitKind::Check;
+    let goal = if check {
+        Ok(None)
+    } else {
+        form.goal_value().map(Some)
+    };
+    let problem = if title.is_empty() {
+        Some("Type a title first".to_owned())
+    } else {
+        goal.clone().err()
+    };
+    if let Some(message) = problem {
+        form.error = Some(message);
+        app.prompt = Some(Prompt::NewHabit(form));
+        return true;
+    }
+    let goal = goal.unwrap_or(None);
+    let unit = if check { "" } else { form.unit.trim() };
+    let settings_changed =
+        form.kind != edit.kind || goal != edit.goal || unit != edit.unit || form.days != edit.days;
+    if title == edit.title && !settings_changed {
+        app.info("No changes, nothing written");
+        return true;
+    }
+    let mut result = Ok(());
+    if title != edit.title {
+        match app.rename_document(&edit.id, &title) {
+            Ok(id) => {
+                edit.id = id;
+                edit.title = title.clone();
+            }
+            Err(message) => result = Err(message),
+        }
+    }
+    if result.is_ok() && settings_changed {
+        let command = json!({
+            "kind": "edit_habit",
+            "habit_kind": habit_kind_name(form.kind),
+            "goal": goal,
+            "unit": if unit.is_empty() { None } else { Some(unit) },
+            "target_days_per_week": form.days,
+        });
+        result = app.write_result(&edit.id, command, &format!("Saved \"{title}\""));
+    }
+    match result {
+        Ok(()) => {
+            let undo = if app.last_write.is_some() {
+                " — u to undo"
+            } else {
+                ""
+            };
+            app.info(&format!("Saved \"{title}\"{undo}"));
+        }
+        Err(message) => {
+            app.error(&message);
+            form.edit = Some(edit);
+            form.error = Some(message);
+            app.prompt = Some(Prompt::NewHabit(form));
+        }
+    }
+    true
+}
+
 fn submit_habit(app: &mut App, mut form: HabitForm) -> bool {
+    if let Some(edit) = form.edit.clone() {
+        return submit_habit_edit(app, form, edit);
+    }
     let title = form.title.trim().to_owned();
     let goal = if form.kind == HabitKind::Check {
         Ok(None)
@@ -614,11 +1349,7 @@ fn submit_habit(app: &mut App, mut form: HabitForm) -> bool {
     let check = form.kind == HabitKind::Check;
     let request = json!({
         "title": title,
-        "kind": match form.kind {
-            HabitKind::Check => "check",
-            HabitKind::Target => "target",
-            HabitKind::Limit => "limit",
-        },
+        "kind": habit_kind_name(form.kind),
         "goal": goal.unwrap_or(None),
         "unit": if check || unit.is_empty() { None } else { Some(unit) },
         "target_days_per_week": form.days,
@@ -689,6 +1420,44 @@ fn choices(labels: &[String], on: usize, focused: bool) -> (Vec<Span<'static>>, 
     (spans, width)
 }
 
+/// Lines under a field: the suggestions, the picked one highlighted.
+fn suggestion_lines(items: &[Suggestion], at: Option<usize>) -> Vec<Line<'static>> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let on = at == Some(index);
+            let marker = if on { "▸ " } else { "  " };
+            let style = if on { theme::selected() } else { theme::text() };
+            let mut spans = vec![
+                Span::raw("          "),
+                Span::styled(format!("{marker}{}", item.text), style),
+            ];
+            if !item.note.is_empty() {
+                spans.push(Span::styled(format!("  {}", item.note), theme::muted()));
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
+fn delete_line(focused: bool, what: &str) -> Line<'static> {
+    row(
+        focused,
+        "",
+        vec![Span::styled(format!("Delete {what}"), theme::error())],
+        what.len() + 7,
+        "Enter or Ctrl+D",
+    )
+}
+
+fn confirm_line(title: &str) -> Line<'static> {
+    Line::styled(
+        format!("Delete \"{title}\"? y/n   (removed outright, not undoable)"),
+        theme::error(),
+    )
+}
+
 fn buttons(error: &Option<String>, create: &str) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if let Some(message) = error {
@@ -714,14 +1483,20 @@ pub fn task_view(form: &TaskForm, today: NaiveDate) -> (String, Vec<Line<'static
     let at = |field| form.focus == field;
     let mut lines = Vec::new();
 
+    let suggestions = form.suggestions();
     let (value, width) = text_value(&form.title, at(TaskField::Title));
-    lines.push(row(
-        at(TaskField::Title),
-        "Title",
-        value,
-        width,
-        "type · Backspace",
-    ));
+    let title_keys = if at(TaskField::Title) && !suggestions.is_empty() {
+        "type · ↓ suggestions"
+    } else {
+        "type · Backspace"
+    };
+    lines.push(row(at(TaskField::Title), "Title", value, width, title_keys));
+    if at(TaskField::Title) {
+        lines.extend(suggestion_lines(&suggestions, form.list));
+    }
+    if let Some(hint) = form.title_hint() {
+        lines.push(Line::styled(format!("          {hint}"), theme::warning()));
+    }
 
     let labels: Vec<String> = When::ALL
         .iter()
@@ -736,20 +1511,28 @@ pub fn task_view(form: &TaskForm, today: NaiveDate) -> (String, Vec<Line<'static
     let (value, width) = choices(&labels, on, at(TaskField::When));
     lines.push(row(at(TaskField::When), "When", value, width, "←/→ change"));
 
-    let labels: Vec<String> = Repeat::ALL.iter().map(|r| r.label().to_owned()).collect();
-    let on = Repeat::ALL
-        .iter()
-        .position(|r| *r == form.repeat)
-        .unwrap_or(0);
-    let (value, width) = choices(&labels, on, at(TaskField::Repeat));
-    lines.push(row(
-        at(TaskField::Repeat),
-        "Repeat",
-        value,
-        width,
-        "←/→ change",
-    ));
-    if form.when == When::Someday {
+    if form.custom_rule.is_some() {
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(format!("{:<8}", "Repeat"), theme::bold()),
+            Span::styled("(custom rule, unchanged)", theme::muted()),
+        ]));
+    } else {
+        let labels: Vec<String> = Repeat::ALL.iter().map(|r| r.label().to_owned()).collect();
+        let on = Repeat::ALL
+            .iter()
+            .position(|r| *r == form.repeat)
+            .unwrap_or(0);
+        let (value, width) = choices(&labels, on, at(TaskField::Repeat));
+        lines.push(row(
+            at(TaskField::Repeat),
+            "Repeat",
+            value,
+            width,
+            "←/→ change",
+        ));
+    }
+    if form.when == When::Someday && form.custom_rule.is_none() {
         lines.push(Line::styled(
             "          Someday tasks cannot repeat (a repeat needs a start date)",
             theme::warning(),
@@ -775,6 +1558,22 @@ pub fn task_view(form: &TaskForm, today: NaiveDate) -> (String, Vec<Line<'static
             vec![Span::styled(text, style)],
             width,
             "↑/↓ or ←/→ 1-99",
+        ));
+    }
+    if form.repeat == Repeat::Monthly {
+        let text = format!("Day of month: {}", form.month_day());
+        let width = text.chars().count();
+        let style = if at(TaskField::MonthDay) {
+            theme::selected()
+        } else {
+            theme::bold()
+        };
+        lines.push(row(
+            at(TaskField::MonthDay),
+            "On",
+            vec![Span::styled(text, style)],
+            width,
+            "↑/↓ or ←/→ or digits 1-31",
         ));
     }
     if form.repeat == Repeat::Weekly {
@@ -810,12 +1609,49 @@ pub fn task_view(form: &TaskForm, today: NaiveDate) -> (String, Vec<Line<'static
         "Labels",
         value,
         width,
-        "tags  +project  @context",
+        if at(TaskField::Labels) && !suggestions.is_empty() {
+            "↓ suggestions"
+        } else {
+            "tags  +project  @context"
+        },
     ));
+    if at(TaskField::Labels) {
+        lines.extend(suggestion_lines(&suggestions, form.list));
+    }
+    if form.edit.is_some() {
+        lines.push(delete_line(at(TaskField::Delete), "task"));
+    }
     lines.push(Line::from(""));
     lines.push(Line::styled(form.preview(), theme::accent()));
-    lines.extend(buttons(&form.error, "Create"));
-    ("New task".into(), lines)
+    if let Some(edit) = form.edit.as_ref().filter(|_| form.confirm_delete) {
+        lines.push(confirm_line(&edit.title));
+    } else {
+        lines.extend(buttons(
+            &form.error,
+            if form.edit.is_some() {
+                "Save"
+            } else {
+                "Create"
+            },
+        ));
+    }
+    let title = match &form.edit {
+        Some(edit) => format!("Edit \"{}\"", edit.title),
+        None => "New task".into(),
+    };
+    (title, lines)
+}
+
+/// 1 -> "1st", 17 -> "17th", 22 -> "22nd".
+fn ordinal(n: u32) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
 }
 
 fn plural(count: u32) -> &'static str {
@@ -891,9 +1727,27 @@ pub fn habit_view(form: &HabitForm) -> (String, Vec<Line<'static>>) {
         width,
         "↑/↓ or ←/→ 1-7",
     ));
+    if form.edit.is_some() {
+        lines.push(delete_line(at(HabitField::Delete), "habit"));
+    }
     lines.push(Line::from(""));
-    lines.extend(buttons(&form.error, "Create"));
-    ("New habit".into(), lines)
+    if let Some(edit) = form.edit.as_ref().filter(|_| form.confirm_delete) {
+        lines.push(confirm_line(&edit.title));
+    } else {
+        lines.extend(buttons(
+            &form.error,
+            if form.edit.is_some() {
+                "Save"
+            } else {
+                "Create"
+            },
+        ));
+    }
+    let title = match &form.edit {
+        Some(edit) => format!("Edit habit \"{}\"", edit.title),
+        None => "New habit".into(),
+    };
+    (title, lines)
 }
 
 // ---------------------------------------------------------------- tests
@@ -908,7 +1762,7 @@ mod tests {
     }
 
     fn built(start: NaiveDate, repeat: Repeat, every: u32, days: &[Weekday]) -> String {
-        let rule = build_rrule(start, repeat, every, days).unwrap();
+        let rule = build_rrule(start, repeat, every, days, start.day()).unwrap();
         assert!(Rule::parse(&rule).is_ok(), "crate rejects {rule}");
         rule
     }
@@ -945,6 +1799,53 @@ mod tests {
             built(day(2026, 3, 1), Repeat::Yearly, 3, &[]),
             "DTSTART:20260301;FREQ=YEARLY;INTERVAL=3"
         );
-        assert_eq!(build_rrule(day(2026, 3, 1), Repeat::None, 1, &[]), None);
+        assert_eq!(build_rrule(day(2026, 3, 1), Repeat::None, 1, &[], 1), None);
+    }
+
+    #[test]
+    fn the_live_vault_rules_round_trip_semantically() {
+        for rule in [
+            "DTSTART:20260724;FREQ=MONTHLY;BYMONTHDAY=23",
+            "DTSTART:20260215;FREQ=MONTHLY;BYMONTHDAY=17",
+            "DTSTART:20260201;FREQ=MONTHLY;BYMONTHDAY=10",
+            "DTSTART:20260124;FREQ=MONTHLY;BYMONTHDAY=28",
+            "DTSTART:20260207;FREQ=WEEKLY;BYDAY=SA,TU",
+        ] {
+            let parts = parse_rrule(rule).unwrap_or_else(|| panic!("{rule} is custom"));
+            let rebuilt = build_rrule(
+                parts.start,
+                parts.repeat,
+                parts.every,
+                &parts.days,
+                parts.month_day,
+            )
+            .unwrap();
+            assert!(Rule::parse(&rebuilt).is_ok(), "crate rejects {rebuilt}");
+            assert_eq!(parse_rrule(&rebuilt), Some(parts.clone()), "{rule}");
+        }
+    }
+
+    #[test]
+    fn monthly_on_the_17th_starting_feb_15_builds_bymonthday_17() {
+        let today = day(2026, 2, 15);
+        let mut form = TaskForm::new(today, today, Catalog::default());
+        form.repeat = Repeat::Monthly;
+        assert_eq!(form.month_day(), 15, "defaults to the start date's day");
+        form.set_month_day(17);
+        assert_eq!(
+            form.rule().unwrap().as_deref(),
+            Some("DTSTART:20260215;FREQ=MONTHLY;BYMONTHDAY=17")
+        );
+        assert!(
+            form.preview()
+                .starts_with("→ Repeats monthly on the 17th starting")
+        );
+        // Digits: 1 then 7 types 17; a third digit starts over.
+        let mut typed = TaskForm::new(today, today, Catalog::default());
+        typed.type_month_digit(1);
+        typed.type_month_digit(7);
+        assert_eq!(typed.month_day(), 17);
+        typed.type_month_digit(5);
+        assert_eq!(typed.month_day(), 5);
     }
 }

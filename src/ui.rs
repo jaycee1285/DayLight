@@ -110,10 +110,10 @@ fn hint_line(app: &App) -> Line<'static> {
     }
     let text = match app.view {
         View::Habits => {
-            " tab today  a add  + - = value  space check  y yesterday  s stats  u undo  h help  q quit"
+            " tab today  a add  e edit  + - = value  space check  y yesterday  s stats  u undo  h help  q quit"
         }
         View::Today => {
-            " a add  space done  l log  m move  c context  left/right fold  u undo  h help  q quit"
+            " a add  e edit  space done  l log  m move  c context  # labels  u undo  h help  q quit"
         }
     };
     Line::styled(text, theme::muted())

@@ -256,18 +256,76 @@ impl App {
 
     /// Run one engine write, then re-snapshot. Errors are shown, never dropped.
     pub fn write(&mut self, id: &str, command: Value, label: &str) {
+        let _ = self.write_result(id, command, label);
+    }
+
+    /// `write` that also hands the error back, for dialogs that keep it inline.
+    pub fn write_result(&mut self, id: &str, command: Value, label: &str) -> Result<(), String> {
         let Some(client) = &self.client else {
-            self.error("still loading: writes are disabled until the vault is read");
-            return;
+            let message = "still loading: writes are disabled until the vault is read".to_owned();
+            self.error(&message);
+            return Err(message);
         };
         match client.apply(id, command) {
             Ok(receipt) => {
                 self.last_write = Some((receipt, label.to_owned()));
                 self.resnapshot();
                 self.info(&format!("✓ {label} — u to undo"));
+                Ok(())
             }
-            Err(message) => self.error(&message),
+            Err(message) => {
+                self.error(&message);
+                Err(message)
+            }
         }
+    }
+
+    /// Protocol `rename`. The file gets a new id, so the old undo receipt is
+    /// dropped (a rename is not undoable). Returns the new id.
+    pub fn rename_document(&mut self, id: &str, title: &str) -> Result<String, String> {
+        let Some(client) = &self.client else {
+            let message = "still loading: writes are disabled until the vault is read".to_owned();
+            self.error(&message);
+            return Err(message);
+        };
+        match client.rename(id, title) {
+            Ok(new_id) => {
+                self.last_write = None;
+                self.resnapshot();
+                Ok(new_id)
+            }
+            Err(message) => {
+                self.error(&message);
+                Err(message)
+            }
+        }
+    }
+
+    /// Protocol `delete`: the file is removed outright (Syncthing keeps its
+    /// versions). Not undoable.
+    pub fn delete_document(&mut self, id: &str, title: &str) -> Result<(), String> {
+        let Some(client) = &self.client else {
+            let message = "still loading: writes are disabled until the vault is read".to_owned();
+            self.error(&message);
+            return Err(message);
+        };
+        match client.delete(id) {
+            Ok(()) => {
+                self.last_write = None;
+                self.resnapshot();
+                self.info(&format!("Deleted \"{title}\" (not undoable)"));
+                Ok(())
+            }
+            Err(message) => {
+                self.error(&message);
+                Err(message)
+            }
+        }
+    }
+
+    /// Known titles and labels for suggestions, from the current snapshot.
+    pub fn catalog(&self) -> crate::suggest::Catalog {
+        crate::suggest::Catalog::build(self.today.rows(), &self.habits.rows)
     }
 
     /// `add_task` / `add_habit` through the engine. Success sets the undo

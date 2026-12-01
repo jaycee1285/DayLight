@@ -272,6 +272,7 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::Char('+') => bump(app, 1.0),
         KeyCode::Char('-') => bump(app, -1.0),
         KeyCode::Char('a') => crate::create::open_habit(app),
+        KeyCode::Char('e') => crate::create::open_edit_habit(app),
         KeyCode::Char('=') => open_number_prompt(app),
         KeyCode::Char(' ') => toggle_check(app),
         _ => return false,
