@@ -1,6 +1,7 @@
 //! Modal prompts: the time-log stepper (PRD section 5) and the habit number entry.
 //! A prompt owns every key while it is open and draws as a centered dialog.
 use crate::app::App;
+use crate::field;
 use crate::theme;
 use chrono::{Datelike, Duration, NaiveDate};
 use crossterm::event::{KeyCode, KeyEvent};
@@ -73,6 +74,7 @@ pub struct MovePrompt {
 pub struct ContextPrompt {
     pub day: NaiveDate,
     pub text: String,
+    pub caret: Option<usize>,
 }
 
 /// The `#` popup: every known label with its count, filtered by typing.
@@ -300,13 +302,15 @@ fn log_lines(log: &LogPrompt, today: NaiveDate) -> Vec<Line<'static>> {
     let enter = if log.finish { "Log & complete" } else { "Log" };
     vec![
         Line::from(vec![
-            Span::styled(format!("Minutes: {}   ", log.minutes), theme::bold()),
+            Span::styled("Minutes", theme::focus_label()),
+            Span::styled(format!(": {}   ", log.minutes), theme::bold()),
             Span::styled("[←/h −5  →/l +5  H −15  L +15]", theme::muted()),
         ]),
         Line::from(""),
         Line::from(vec![
+            Span::styled("Day", theme::focus_label()),
             Span::styled(
-                format!("Day: {}   ", day_label(log.log_day, today)),
+                format!(": {}   ", day_label(log.log_day, today)),
                 theme::bold(),
             ),
             Span::styled("[t today · y yesterday · [ ] step]", theme::muted()),
@@ -483,11 +487,9 @@ fn handle_labels(app: &mut App, mut popup: LabelPopup, key: KeyEvent) -> bool {
 }
 
 fn context_lines(ctx: &ContextPrompt) -> Vec<Line<'static>> {
-    let keep = 56;
-    let count = ctx.text.chars().count();
-    let shown: String = ctx.text.chars().skip(count.saturating_sub(keep)).collect();
+    let (shown, _) = field::spans(&ctx.text, ctx.caret, true, 56);
     vec![
-        Line::styled(format!("{shown}_"), theme::bold()),
+        Line::from(shown),
         Line::from(""),
         Line::from(vec![
             Span::styled("Enter  Save", theme::accent()),
@@ -556,6 +558,7 @@ pub fn open_context(app: &mut App) {
     app.prompt = Some(Prompt::Context(ContextPrompt {
         day: app.today.day,
         text: app.context.clone(),
+        caret: None,
     }));
 }
 
@@ -622,22 +625,11 @@ fn handle_move(app: &mut App, mut mv: MovePrompt, key: KeyEvent) -> bool {
 fn handle_context(app: &mut App, mut ctx: ContextPrompt, key: KeyEvent) -> bool {
     match key.code {
         KeyCode::Esc => app.info("Cancelled, nothing written"),
-        KeyCode::Backspace => {
-            ctx.text.pop();
-            app.prompt = Some(Prompt::Context(ctx));
-        }
-        KeyCode::Char(ch)
-            if !key
-                .modifiers
-                .contains(crossterm::event::KeyModifiers::CONTROL) =>
-        {
-            ctx.text.push(ch);
-            app.prompt = Some(Prompt::Context(ctx));
-        }
         KeyCode::Enter => app.save_context(ctx.day, ctx.text.trim()),
         _ => {
+            let handled = field::edit(&mut ctx.text, &mut ctx.caret, key);
             app.prompt = Some(Prompt::Context(ctx));
-            return false;
+            return handled;
         }
     }
     true

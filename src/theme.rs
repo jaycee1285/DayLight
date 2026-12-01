@@ -99,3 +99,8 @@ pub fn rate(rate: f64) -> Style {
         error()
     }
 }
+
+/// The focused field's label (and the log dialog's live controls): bold + underline.
+pub fn focus_label() -> Style {
+    bold().add_modifier(Modifier::UNDERLINED)
+}

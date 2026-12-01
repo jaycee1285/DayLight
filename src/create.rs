@@ -5,6 +5,7 @@
 use crate::app::App;
 use crate::dates::day_name;
 use crate::engine::{HabitKind, HabitRow, Row};
+use crate::field;
 use crate::prompt::{Picker, Prompt, picker_lines, resolve_date};
 use crate::suggest::{self, Catalog, TitleKind};
 use crate::theme;
@@ -311,6 +312,8 @@ pub struct TaskForm {
     list: Option<usize>,
     /// Set after a pick so the list does not pop straight back up.
     title_hidden: bool,
+    /// Caret in the focused text field (`None` = end).
+    caret: Option<usize>,
     confirm_delete: bool,
 }
 
@@ -348,6 +351,7 @@ impl TaskForm {
             when_touched: false,
             list: None,
             title_hidden: false,
+            caret: None,
             confirm_delete: false,
         }
     }
@@ -515,6 +519,7 @@ impl TaskForm {
         let at = fields.iter().position(|f| *f == self.focus).unwrap_or(0);
         let next = (at as isize + delta).rem_euclid(fields.len() as isize) as usize;
         self.focus = fields[next];
+        self.caret = None;
         self.list = None;
     }
 
@@ -682,20 +687,6 @@ pub fn open_edit_task(app: &mut App) {
     app.prompt = Some(Prompt::NewTask(Box::new(form)));
 }
 
-fn text_input(text: &mut String, key: KeyEvent) -> bool {
-    match key.code {
-        KeyCode::Backspace => {
-            text.pop();
-            true
-        }
-        KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-            text.push(ch);
-            true
-        }
-        _ => false,
-    }
-}
-
 pub fn handle_task(app: &mut App, mut form: Box<TaskForm>, key: KeyEvent) -> bool {
     let today = app.clock.today();
     if let Some(picker) = form.picker.as_mut() {
@@ -771,15 +762,21 @@ pub fn handle_task(app: &mut App, mut form: Box<TaskForm>, key: KeyEvent) -> boo
                 TaskField::Days => {
                     form.day_cursor = (form.day_cursor + if forward { 1 } else { 6 }) % 7;
                 }
-                TaskField::Title | TaskField::Labels | TaskField::Delete => {}
+                TaskField::Title => {
+                    field::edit(&mut form.title, &mut form.caret, key);
+                }
+                TaskField::Labels => {
+                    field::edit(&mut form.labels, &mut form.caret, key);
+                }
+                TaskField::Delete => {}
             }
         }
         _ => match focus {
             TaskField::Title => {
-                handled = text_input(&mut form.title, key);
+                handled = field::edit(&mut form.title, &mut form.caret, key);
                 form.title_hidden = false;
             }
-            TaskField::Labels => handled = text_input(&mut form.labels, key),
+            TaskField::Labels => handled = field::edit(&mut form.labels, &mut form.caret, key),
             TaskField::MonthDay => match key.code {
                 KeyCode::Char(ch) if ch.is_ascii_digit() => {
                     form.month_typing = typing;
@@ -840,6 +837,7 @@ fn handle_list(app: &mut App, mut form: Box<TaskForm>, at: usize, key: KeyEvent)
                 suggest::insert_word(&mut form.labels, &text);
             }
             form.list = None;
+            form.caret = None;
         }
         _ => {
             form.list = None;
@@ -1052,6 +1050,7 @@ pub struct HabitForm {
     pub unit: String,
     pub days: u32,
     pub focus: HabitField,
+    caret: Option<usize>,
     pub error: Option<String>,
     pub edit: Option<EditHabit>,
     confirm_delete: bool,
@@ -1066,6 +1065,7 @@ impl HabitForm {
             unit: String::new(),
             days: 7,
             focus: HabitField::Title,
+            caret: None,
             error: None,
             edit: None,
             confirm_delete: false,
@@ -1120,6 +1120,7 @@ impl HabitForm {
         let at = fields.iter().position(|f| *f == self.focus).unwrap_or(0);
         let next = (at as isize + delta).rem_euclid(fields.len() as isize) as usize;
         self.focus = fields[next];
+        self.caret = None;
     }
 
     fn cycle_kind(&mut self, forward: bool) {
@@ -1228,12 +1229,18 @@ pub fn handle_habit(app: &mut App, mut form: HabitForm, key: KeyEvent) -> bool {
                         (form.days - 1).max(1)
                     }
                 }
+                HabitField::Title => {
+                    field::edit(&mut form.title, &mut form.caret, key);
+                }
+                HabitField::Unit => {
+                    field::edit(&mut form.unit, &mut form.caret, key);
+                }
                 _ => {}
             }
         }
         _ => match focus {
-            HabitField::Title => handled = text_input(&mut form.title, key),
-            HabitField::Unit => handled = text_input(&mut form.unit, key),
+            HabitField::Title => handled = field::edit(&mut form.title, &mut form.caret, key),
+            HabitField::Unit => handled = field::edit(&mut form.unit, &mut form.caret, key),
             HabitField::Goal => match key.code {
                 KeyCode::Backspace => {
                     form.goal.pop();
@@ -1384,21 +1391,20 @@ fn row(
                 theme::muted()
             },
         ),
-        Span::styled(format!("{label:<8}"), theme::bold()),
+        Span::styled(
+            label.to_owned(),
+            if focused {
+                theme::focus_label()
+            } else {
+                theme::bold()
+            },
+        ),
+        Span::raw(" ".repeat(8usize.saturating_sub(label.chars().count()))),
     ];
     spans.append(&mut value);
     spans.push(Span::raw(" ".repeat(VALUE_WIDTH.saturating_sub(width) + 1)));
     spans.push(Span::styled(format!("[{keys}]"), theme::muted()));
     Line::from(spans)
-}
-
-fn text_value(text: &str, focused: bool) -> (Vec<Span<'static>>, usize) {
-    let keep = 30;
-    let count = text.chars().count();
-    let tail: String = text.chars().skip(count.saturating_sub(keep)).collect();
-    let shown = if focused { format!("{tail}_") } else { tail };
-    let width = shown.chars().count();
-    (vec![Span::styled(shown, theme::bold())], width)
 }
 
 fn choices(labels: &[String], on: usize, focused: bool) -> (Vec<Span<'static>>, usize) {
@@ -1484,11 +1490,11 @@ pub fn task_view(form: &TaskForm, today: NaiveDate) -> (String, Vec<Line<'static
     let mut lines = Vec::new();
 
     let suggestions = form.suggestions();
-    let (value, width) = text_value(&form.title, at(TaskField::Title));
+    let (value, width) = field::spans(&form.title, form.caret, at(TaskField::Title), 30);
     let title_keys = if at(TaskField::Title) && !suggestions.is_empty() {
         "type · ↓ suggestions"
     } else {
-        "type · Backspace"
+        "type · ←/→ Home End · Del"
     };
     lines.push(row(at(TaskField::Title), "Title", value, width, title_keys));
     if at(TaskField::Title) {
@@ -1603,7 +1609,7 @@ pub fn task_view(form: &TaskForm, today: NaiveDate) -> (String, Vec<Line<'static
         ));
     }
 
-    let (value, width) = text_value(&form.labels, at(TaskField::Labels));
+    let (value, width) = field::spans(&form.labels, form.caret, at(TaskField::Labels), 30);
     lines.push(row(
         at(TaskField::Labels),
         "Labels",
@@ -1662,13 +1668,13 @@ pub fn habit_view(form: &HabitForm) -> (String, Vec<Line<'static>>) {
     let at = |field| form.focus == field;
     let mut lines = Vec::new();
 
-    let (value, width) = text_value(&form.title, at(HabitField::Title));
+    let (value, width) = field::spans(&form.title, form.caret, at(HabitField::Title), 30);
     lines.push(row(
         at(HabitField::Title),
         "Title",
         value,
         width,
-        "type · Backspace",
+        "type · ←/→ Home End · Del",
     ));
 
     let labels = ["Check", "Target", "Limit"].map(str::to_owned);
@@ -1691,7 +1697,7 @@ pub fn habit_view(form: &HabitForm) -> (String, Vec<Line<'static>>) {
     ));
 
     if form.kind != HabitKind::Check {
-        let (value, width) = text_value(&form.goal, at(HabitField::Goal));
+        let (value, width) = field::spans(&form.goal, None, at(HabitField::Goal), 30);
         lines.push(row(
             at(HabitField::Goal),
             "Goal",
@@ -1699,7 +1705,7 @@ pub fn habit_view(form: &HabitForm) -> (String, Vec<Line<'static>>) {
             width,
             "digits . · Backspace",
         ));
-        let (value, width) = text_value(&form.unit, at(HabitField::Unit));
+        let (value, width) = field::spans(&form.unit, form.caret, at(HabitField::Unit), 30);
         lines.push(row(
             at(HabitField::Unit),
             "Unit",

@@ -5,6 +5,7 @@ mod context;
 mod create;
 mod dates;
 mod engine;
+mod field;
 mod habits;
 mod keys;
 mod prompt;

@@ -2065,3 +2065,72 @@ fn hash_filters_today_to_one_label_and_esc_clears_it() {
         "{screen}"
     );
 }
+
+#[test]
+fn title_caret_edits_mid_word_and_renames() {
+    let fx = edit_fixture();
+    let mut app = fx.app();
+    app.connect();
+    open_edit(&mut app, "Dishes");
+    // Home, then type at the front; Right and Delete work mid-field too.
+    press(&mut app, KeyCode::Home);
+    keys(&mut app, "Do ");
+    press(&mut app, KeyCode::End);
+    press(&mut app, KeyCode::Left);
+    press(&mut app, KeyCode::Delete); // drops the final "s"
+    press(&mut app, KeyCode::Enter);
+    assert!(
+        Path::new(&fx.vault).join("Do Dishe.md").exists(),
+        "{}",
+        status_text(&app)
+    );
+    assert!(!Path::new(&fx.vault).join("Dishes.md").exists());
+}
+
+#[test]
+fn context_caret_inserts_mid_text() {
+    let fx = edit_fixture();
+    let mut app = fx.app();
+    app.connect();
+    keys(&mut app, "c");
+    keys(&mut app, "sick day");
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Left);
+    }
+    keys(&mut app, "kid ");
+    match &app.prompt {
+        Some(crate::prompt::Prompt::Context(ctx)) => assert_eq!(ctx.text, "sick kid day"),
+        other => panic!("context prompt not open: {other:?}"),
+    }
+}
+
+/// The underlined cells on screen, as text runs (one string per screen row).
+fn underlined(app: &App) -> Vec<String> {
+    use ratatui::style::Modifier;
+    let mut terminal = Terminal::new(TestBackend::new(90, 24)).unwrap();
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let width = usize::from(buffer.area.width);
+    buffer
+        .content()
+        .chunks(width)
+        .map(|row| {
+            row.iter()
+                .filter(|cell| cell.modifier.contains(Modifier::UNDERLINED))
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        })
+        .filter(|text| !text.is_empty())
+        .collect()
+}
+
+#[test]
+fn focused_field_label_is_underlined_and_follows_tab() {
+    let fx = edit_fixture();
+    let mut app = fx.app();
+    app.connect();
+    open_edit(&mut app, "Dishes");
+    assert_eq!(underlined(&app), vec!["Title"]);
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(underlined(&app), vec!["When"]);
+}
