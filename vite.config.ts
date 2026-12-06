@@ -1,8 +1,11 @@
 import { sveltekit } from '@sveltejs/kit/vite';
-import { defineConfig } from 'vite';
+import { defaultClientConditions, defineConfig } from 'vite';
 import Icons from 'unplugin-icons/vite';
 
 export default defineConfig({
+	// vite-plugin-svelte v4 adds its condition but drops Vite 6's browser
+	// defaults. Keep them so client lifecycle imports never resolve to SSR code.
+	resolve: { conditions: [...defaultClientConditions] },
 	plugins: [
 		sveltekit(),
 		Icons({

@@ -20,6 +20,26 @@ entrypoints:
 
 # Markdown Store
 
+## Native worker boundary (2026-12-04)
+
+`src-tauri/src/engine_bridge.rs` must send each complete core/context request
+through `tauri::async_runtime::spawn_blocking`. The domain engine, filesystem
+adapter, registry lock, and document lock are synchronous. A synchronous
+function marked `#[tauri::command(async)]` still executes on an async worker;
+concurrent calls waiting on the same `std::Mutex` can occupy the executor and
+delay unrelated IPC. The registry is a shared `Arc<Mutex<...>>` so moving a
+request onto the blocking pool retains the same engine and session authority.
+Protocol inputs, outputs, storage rules, and the domain operation bodies do not
+change at this boundary.
+
+Regression evidence: on the app's Tokio 1.49.0 with two async workers, two real
+`Engine::refresh` calls and a controlled 750 ms storage wait, an independent
+25 ms heartbeat took 776 ms under direct synchronous dispatch and 26 ms with
+`spawn_blocking`. A read-only check of the synced 1,119-file vault took about
+80 ms for refresh, 21 ms for snapshot, and 18 ms for documents on desktop.
+These establish the scheduling defect and a working desktop baseline; the
+reported Android freeze still requires the phone loop to confirm its cause.
+
 > **2026-11-28: writes and projections moved to the Rust engine (option B).** This
 > section supersedes conflicting text below.
 > - **Writes.** Every task/habit mutation calls `$lib/core/client.ts`. That goes through the Tauri `core_call`, then `daylight-protocol`, then `daylight-core`.

@@ -83,8 +83,7 @@
 		void refreshContextMarker(markdownStore.selectedDate);
 	});
 
-	// Pull-to-refresh (dynamic import hidden from Rollup's static analysis
-	// via variable — the module is browser-only and unavailable in Nix sandbox)
+	// Load after mount, but let Vite bundle the browser module for offline builds.
 	onMount(() => {
 		function handleContextUpdated() {
 			void refreshContextMarker(markdownStore.selectedDate);
@@ -92,8 +91,7 @@
 		window.addEventListener('daylight:context-updated', handleContextUpdated);
 
 		let PullToRefresh: { init: (options: Record<string, unknown>) => void; destroyAll: () => void } | null = null;
-		const mod = 'pulltorefreshjs';
-		void import(/* @vite-ignore */ mod).then((loaded) => {
+		void import('pulltorefreshjs').then((loaded) => {
 			const pullToRefresh = loaded.default;
 			PullToRefresh = pullToRefresh;
 			pullToRefresh.init({

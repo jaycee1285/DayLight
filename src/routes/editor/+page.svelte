@@ -6,6 +6,7 @@
 	import { createEditor, type EditorHandle } from '$lib/editor/milkdown-adapter';
 	import EditorToolbar from '$lib/editor/EditorToolbar.svelte';
 	import FileBrowser from '$lib/editor/FileBrowser.svelte';
+	import ReadingDrawer from '$lib/editor/ReadingDrawer.svelte';
 	import { getDataPath } from '$lib/storage/storage';
 	import { parseMarkdown } from '$lib/storage/frontmatter';
 	import { markdownStore, saveTaskRaw, reportSaveError } from '$lib/stores/markdown-store.svelte';
@@ -47,7 +48,9 @@ let previewing = $state(false);
 let rawEdit = $state(false);
 let showUnsavedDialog = $state(false);
 let pendingNavAction: (() => void) | null = null;
-let showCommandDrawer = $state(false);
+let showReadingDrawer = $state(false);
+let previewRoot: HTMLDivElement | null = $state(null);
+let rawEditorRoot: HTMLTextAreaElement | null = $state(null);
 let showToolbar = $state(false);
 let swipeStartY = $state(0);
 let swipeStartX = $state(0);
@@ -63,6 +66,8 @@ let initError = $state<string | null>(null);
 	let newNoteError = $state<string | null>(null);
 	let showRecentFiles = $state(false);
 	let recentFiles = $state<string[]>([]);
+	let openingFile = $state('');
+	let fileOpenError = $state('');
 
 	async function readFerriteState(): Promise<FerriteState | null> {
 		try {
@@ -250,9 +255,9 @@ async function loadBasePath() {
 				e.preventDefault();
 				if (dirty && !saving) saveFile();
 			}
-			if ((e.ctrlKey || e.metaKey) && e.key === 'm') {
+			if ((e.ctrlKey || e.metaKey) && e.key === 'm' && view !== 'browser') {
 				e.preventDefault();
-				showCommandDrawer = !showCommandDrawer;
+				showReadingDrawer = !showReadingDrawer;
 			}
 			// Ctrl/Cmd-E toggles preview ↔ edit. togglePreview hides whichever edit
 			// surface is mounted (milkdown WYSIWYG, or the raw textarea for
@@ -276,10 +281,21 @@ async function loadBasePath() {
 	});
 
 	async function openFile(relativePath: string, fileName: string) {
+		if (openingFile) return;
+		openingFile = fileName;
+		fileOpenError = '';
 		try {
 			loadingPhase = 'browser';
-			const fullPath = await join(basePath, relativePath);
-			const content = await readTextFile(fullPath);
+			const fullPath = await withTimeout(
+				join(basePath, relativePath),
+				10_000,
+				`Timed out resolving the path for ${fileName}`
+			);
+			const content = await withTimeout(
+				readTextFile(fullPath),
+				10_000,
+				`Timed out reading ${fullPath}`
+			);
 
 			currentFilePath = relativePath;
 			currentFileName = fileName;
@@ -296,7 +312,11 @@ async function loadBasePath() {
 			// Mount editor after DOM updates
 			await mountEditor();
 		} catch (e) {
+			fileOpenError = `Could not open ${fileName}\n${e instanceof Error ? (e.stack ?? e.message) : String(e)}`;
+			view = 'browser';
 			console.error('Failed to open file:', e);
+		} finally {
+			openingFile = '';
 		}
 	}
 
@@ -379,6 +399,7 @@ async function loadBasePath() {
 		editorHandle = null;
 		view = 'browser';
 		previewing = false;
+		showReadingDrawer = false;
 	}
 
 	function goBack() {
@@ -389,6 +410,11 @@ async function loadBasePath() {
 
 function togglePreview() {
 	previewing = !previewing;
+	if (previewing) {
+		// Reading must release the input focus so Android dismisses its keyboard.
+		(document.activeElement as HTMLElement | null)?.blur();
+		showToolbar = false;
+	}
 }
 
 function handleEditorTouchStart(e: TouchEvent) {
@@ -411,10 +437,6 @@ function handleEditorTouchEnd(e: TouchEvent) {
 	// Swipe down near bottom → hide toolbar
 	if (deltaY < -60 && absDeltaY > absDeltaX && showToolbar) {
 		showToolbar = false;
-	}
-	// Swipe left (finger moves right-to-left from right edge) → open command drawer
-	if (deltaX < -60 && absDeltaX > absDeltaY && swipeStartX > window.innerWidth - 40) {
-		showCommandDrawer = true;
 	}
 }
 
@@ -539,6 +561,12 @@ function useEditorFolder() {
 </script>
 
 <div class="editor-page">
+	{#if openingFile}
+		<p class="file-open-status" role="status">Opening {openingFile}…</p>
+	{/if}
+	{#if fileOpenError}
+		<pre class="file-open-error" role="alert">{fileOpenError}</pre>
+	{/if}
 	{#if view === 'browser'}
 		{#if basePath}
 			<FileBrowser
@@ -632,6 +660,7 @@ function useEditorFolder() {
 		>
 			{#if rawEdit}
 				<textarea
+					bind:this={rawEditorRoot}
 					class="raw-editor"
 					class:hidden={previewing}
 					spellcheck="false"
@@ -642,7 +671,7 @@ function useEditorFolder() {
 			{:else}
 				<div class="milkdown-host" class:hidden={previewing} bind:this={editorRoot}></div>
 			{/if}
-			<div class="preview-pane" class:hidden={!previewing}>
+			<div class="preview-pane" class:hidden={!previewing} bind:this={previewRoot}>
 				{@html renderedHtml}
 			</div>
 		</div>
@@ -682,43 +711,8 @@ function useEditorFolder() {
 			</div>
 		{/if}
 
-		<!-- Command drawer (swipe-in from right / Ctrl+M) -->
-		{#if showCommandDrawer}
-			<div class="command-drawer-overlay"
-				role="button"
-				tabindex="-1"
-				aria-label="Close"
-				onclick={() => (showCommandDrawer = false)}
-				onkeydown={(e) => { if (e.key === 'Escape') showCommandDrawer = false; }}
-			>
-				<div class="command-drawer" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
-					<div class="command-drawer-header">
-						<span class="command-drawer-title">{currentFileName.replace(/\.md$/, '')}</span>
-						<button type="button" class="header-btn" onclick={() => (showCommandDrawer = false)} aria-label="Close">
-							<IconX />
-						</button>
-					</div>
-					<button
-						type="button"
-						class="command-row"
-						onclick={() => { saveFile(); showCommandDrawer = false; }}
-						disabled={!dirty || saving}
-					>
-						<IconSave width="20" height="20" />
-						<span>Save</span>
-						{#if dirty}<span class="command-hint">unsaved</span>{/if}
-					</button>
-					<button
-						type="button"
-						class="command-row"
-						onclick={() => { showCommandDrawer = false; goBack(); }}
-					>
-						<IconFolderSearch width="20" height="20" />
-						<span>Back to files</span>
-					</button>
-				</div>
-			</div>
-		{/if}
+		<ReadingDrawer root={previewing ? previewRoot : rawEdit ? rawEditorRoot : editorRoot} html={currentMarkdown} visible={true} bind:open={showReadingDrawer} />
+
 	{/if}
 </div>
 
@@ -796,6 +790,20 @@ function useEditorFolder() {
 {/if}
 
 <style>
+	.file-open-status, .file-open-error {
+		margin: 1rem;
+		padding: 0.75rem;
+		font-size: 0.875rem;
+		line-height: 1.5;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	.file-open-error {
+		max-height: 16rem;
+		overflow: auto;
+		border: 1px solid rgb(var(--color-error-500));
+		border-radius: 4px;
+	}
 	.editor-page {
 		display: flex;
 		flex-direction: column;
@@ -1511,95 +1519,4 @@ function useEditorFolder() {
 		opacity: 0.6;
 	}
 
-	/* Command drawer (bottom sheet) */
-	.command-drawer-overlay {
-		position: fixed;
-		inset: 0;
-		z-index: 80;
-		background: rgba(0, 0, 0, 0.35);
-		display: flex;
-		align-items: flex-end;
-		justify-content: center;
-	}
-
-	.command-drawer {
-		width: min(28rem, 100%);
-		background-color: rgb(var(--color-surface-50));
-		border-top: 1px solid rgb(var(--color-surface-300));
-		border-radius: 0.75rem 0.75rem 0 0;
-		display: flex;
-		flex-direction: column;
-		padding-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-nav-fallback, 0px));
-		animation: sheet-slide-up 0.2s ease-out;
-	}
-
-	:global([data-mode='dark']) .command-drawer {
-		background-color: rgb(var(--color-surface-900));
-		border-top-color: rgb(var(--color-surface-600));
-	}
-
-	@keyframes sheet-slide-up {
-		from { transform: translateY(100%); }
-		to { transform: translateY(0); }
-	}
-
-	.command-drawer-header {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		padding: 0.75rem 1rem;
-		border-bottom: 1px solid rgb(var(--color-surface-200));
-	}
-
-	:global([data-mode='dark']) .command-drawer-header {
-		border-bottom-color: rgb(var(--color-surface-700));
-	}
-
-	.command-drawer-title {
-		font-weight: 600;
-		font-size: 0.9375rem;
-		color: rgb(var(--color-surface-800));
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	:global([data-mode='dark']) .command-drawer-title {
-		color: rgb(var(--color-surface-200));
-	}
-
-	.command-row {
-		display: flex;
-		align-items: center;
-		gap: 0.75rem;
-		padding: 0.875rem 1rem;
-		border-bottom: 1px solid rgb(var(--color-surface-200));
-		color: rgb(var(--color-surface-800));
-		text-align: left;
-		font-size: 0.9375rem;
-	}
-
-	:global([data-mode='dark']) .command-row {
-		border-bottom-color: rgb(var(--color-surface-700));
-		color: rgb(var(--color-surface-100));
-	}
-
-	.command-row:disabled {
-		opacity: 0.4;
-	}
-
-	.command-row:hover:not(:disabled) {
-		background-color: rgb(var(--color-surface-100));
-	}
-
-	:global([data-mode='dark']) .command-row:hover:not(:disabled) {
-		background-color: rgb(var(--color-surface-800));
-	}
-
-	.command-hint {
-		margin-left: auto;
-		font-size: 0.75rem;
-		color: rgb(var(--color-warning-500));
-		font-weight: 600;
-	}
 </style>

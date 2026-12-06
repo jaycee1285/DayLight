@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 
 type SharedEngine = Arc<Engine<FilesystemStorage>>;
 
-#[derive(Default)]
-pub struct CoreState(Mutex<Option<(PathBuf, SharedEngine)>>);
+#[derive(Clone, Default)]
+pub struct CoreState(Arc<Mutex<Option<(PathBuf, SharedEngine)>>>);
 
 /// One engine per tasks folder. Switching folders (Settings) opens a new one and
 /// drops the old one with its session undo.
@@ -40,8 +40,22 @@ fn engine_for(state: &CoreState, tasks_dir: &str) -> Result<SharedEngine, String
 /// `dates` lists days with entries. Writes are exact-byte fresh with a verified
 /// backup; if Syncthing changed the file meanwhile, the one-section edit is
 /// re-applied once on the newer text.
-#[tauri::command(async)]
-pub fn context_call(
+#[tauri::command]
+pub async fn context_call(
+    data_dir: String,
+    op: String,
+    date: String,
+    today: String,
+    entry: Option<String>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        context_call_sync(data_dir, op, date, today, entry)
+    })
+    .await
+    .map_err(|error| format!("Context worker failed: {error}"))?
+}
+
+fn context_call_sync(
     data_dir: String,
     op: String,
     date: String,
@@ -93,11 +107,25 @@ pub fn context_call(
     }
 }
 
-/// `request` and the return value are protocol-1 JSON text. Runs off the UI
-/// thread (`async`), since engine calls do file I/O synchronously.
-#[tauri::command(async)]
-pub fn core_call(
+/// `request` and the return value are protocol-1 JSON text. The engine and its
+/// filesystem adapter are synchronous and may wait for a std::Mutex. Marking a
+/// synchronous command `async` only moves that blocking work onto Tokio's async
+/// workers; enough concurrent calls can then starve unrelated IPC. Keep the
+/// whole request on the blocking pool, including first-open refresh/recovery.
+#[tauri::command]
+pub async fn core_call(
     state: tauri::State<'_, CoreState>,
+    tasks_dir: String,
+    request: String,
+) -> Result<String, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core_call_sync(state, tasks_dir, request))
+        .await
+        .map_err(|error| format!("Engine worker failed: {error}"))?
+}
+
+fn core_call_sync(
+    state: CoreState,
     tasks_dir: String,
     request: String,
 ) -> Result<String, String> {
