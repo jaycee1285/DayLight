@@ -1558,3 +1558,53 @@ fn concurrent_capture_refreshes_and_reuses_instead_of_allocating_two_files() {
     );
     assert_eq!(memory.lock().unwrap().creates, 1);
 }
+
+#[test]
+fn child_link_commit_failure_during_rename_keeps_old_and_new_parent_available() {
+    let (engine, memory) = fixture();
+    let child = "---\ntags: [task]\nparentId: Task.md\n---\nChild notes\n";
+    add(
+        &memory,
+        "A child.md",
+        "uri:a",
+        "A child.md",
+        child.as_bytes(),
+    );
+    add(
+        &memory,
+        "Z child.md",
+        "uri:z",
+        "Z child.md",
+        child.as_bytes(),
+    );
+    engine.refresh().unwrap();
+    memory.lock().unwrap().backup_failure_id = Some("uri:z".into());
+    assert!(matches!(
+        engine.rename(ID, version(&engine), "Renamed"),
+        Err(EngineError::Commit(_))
+    ));
+    let (_, old) = engine.document(ID).unwrap();
+    let (_, new) = engine.document("Renamed.md").unwrap();
+    assert_eq!(old.raw(), RAW);
+    assert_eq!(new.raw(), RAW);
+    assert_eq!(
+        engine
+            .document("A child.md")
+            .unwrap()
+            .1
+            .value("parentId")
+            .unwrap()
+            .as_str(),
+        Some("Renamed.md")
+    );
+    assert_eq!(
+        engine
+            .document("Z child.md")
+            .unwrap()
+            .1
+            .value("parentId")
+            .unwrap()
+            .as_str(),
+        Some(ID)
+    );
+}

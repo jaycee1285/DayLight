@@ -241,7 +241,7 @@ fn move_dialog_t_m_move_one_off_and_recurring_and_undo() {
         "Move \"Write report\"",
         "t  Today (Today)",
         "m  Tomorrow (Fri Nov 27)",
-        "d  Pick a date…",
+        "d  Date Picker…",
         "Esc  Cancel",
     ] {
         assert!(screen.contains(text), "{text}\n{screen}");
@@ -293,7 +293,7 @@ fn move_dialog_t_m_move_one_off_and_recurring_and_undo() {
 }
 
 #[test]
-fn move_dialog_date_picker_types_digits_and_applies_the_year_rule() {
+fn move_dialog_date_picker_types_digits_and_keeps_an_explicit_year() {
     let fx = Fixture::new();
     let mut app = fx.app();
     app.connect();
@@ -318,19 +318,19 @@ fn move_dialog_date_picker_types_digits_and_applies_the_year_rule() {
     keys(&mut app, "u");
     assert_eq!(report, fx.read("Write report.md"));
 
-    // Nov 20 is already past (today is Nov 26): next year.
+    // Nov 20 is past: preserve the explicit year so past scheduling works.
     select(&mut app, "Write report");
     keys(&mut app, "md1120");
-    assert!(render(&app).contains("→ Sat Nov 20, 2027"));
+    assert!(render(&app).contains("→ Fri Nov 20, 2026"));
     press(&mut app, KeyCode::Enter);
     assert!(
         String::from_utf8(fx.read("Write report.md"))
             .unwrap()
-            .contains("2027-11-20")
+            .contains("2026-11-20")
     );
     keys(&mut app, "u");
 
-    // Arrows and clamping: Feb 31 -> Feb 28 (2027).
+    // Arrows and clamping: Feb 31 -> Feb 28 (2026).
     select(&mut app, "Write report");
     keys(&mut app, "md");
     press(&mut app, KeyCode::Down); // month 11 -> 10
@@ -339,13 +339,13 @@ fn move_dialog_date_picker_types_digits_and_applies_the_year_rule() {
     keys(&mut app, "02");
     keys(&mut app, "31");
     assert!(
-        render(&app).contains("→ Sun Feb 28, 2027"),
+        render(&app).contains("→ Sat Feb 28, 2026"),
         "{}",
         render(&app)
     );
     // Esc goes back to the options, Esc again cancels; nothing written.
     press(&mut app, KeyCode::Esc);
-    assert!(render(&app).contains("Pick a date…"));
+    assert!(render(&app).contains("Date Picker…"));
     press(&mut app, KeyCode::Esc);
     assert!(app.prompt.is_none());
     assert_eq!(report, fx.read("Write report.md"));
@@ -1295,7 +1295,7 @@ fn new_task_dialog_weekly_creates_file_with_recurrence_and_labels() {
         "{screen}"
     );
     tab(&mut app, 1);
-    keys(&mut app, "chores +House @home");
+    keys(&mut app, "chores House @home");
     assert!(
         !Path::new(&fx.vault).join("Ship it.md").exists(),
         "nothing is written before Enter"
@@ -1321,11 +1321,12 @@ fn new_task_when_choices_and_someday() {
     app.connect();
     new_task(&mut app, "Someday thing");
     tab(&mut app, 1);
-    press(&mut app, KeyCode::Left); // Today -> Someday (wraps)
+    press(&mut app, KeyCode::Left); // Today -> Yesterday (wraps)
+    press(&mut app, KeyCode::Left); // Yesterday -> Float
     tab(&mut app, 1);
     press(&mut app, KeyCode::Right); // refused: Someday cannot repeat
     let screen = render(&app);
-    assert!(screen.contains("Someday tasks cannot repeat"), "{screen}");
+    assert!(screen.contains("Float tasks cannot repeat"), "{screen}");
     press(&mut app, KeyCode::Enter);
     let file = file_text(&fx, "Someday thing.md");
     assert!(file.contains("float"), "{file}");
@@ -1378,7 +1379,7 @@ fn new_task_reuse_reports_reused_and_undo_restores_bytes() {
     tab(&mut app, 1);
     press(&mut app, KeyCode::Right); // Tomorrow
     tab(&mut app, 2);
-    keys(&mut app, "+Home");
+    keys(&mut app, "Home");
     press(&mut app, KeyCode::Enter);
     assert_eq!(
         status_text(&app),
@@ -1726,7 +1727,11 @@ fn edit_writes_only_the_changed_field_and_keeps_unknown_keys() {
     app.show_day(NaiveDate::from_ymd_opt(2026, 11, 27).unwrap());
     open_edit(&mut app, "Dishes");
     tab(&mut app, 3); // Title, When, Repeat, Labels
-    keys(&mut app, " +Chores");
+    press(&mut app, KeyCode::Home);
+    for _ in 0..11 {
+        press(&mut app, KeyCode::Right);
+    } // after existing +House
+    keys(&mut app, "Chores");
     press(&mut app, KeyCode::Enter);
     let after = file_text(&fx, "Dishes.md");
     let line = |text: &str, key: &str| text.lines().find(|l| l.starts_with(key)).map(str::to_owned);
@@ -2004,30 +2009,26 @@ fn label_autocomplete_inserts_the_word_and_a_space() {
     keys(&mut app, "a");
     keys(&mut app, "Plan");
     tab(&mut app, 3); // Title, When, Repeat, Labels
-    keys(&mut app, "home +Ho");
+    keys(&mut app, "hom");
     let screen = render(&app);
     assert!(
-        screen.contains("+House") && screen.contains("(1)"),
+        screen.contains("home") && screen.contains("(1)"),
         "{screen}"
     );
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
     let screen = render(&app);
-    assert!(screen.contains("Labels  home +House _"), "{screen}");
+    assert!(screen.contains("Labels  home _"), "{screen}");
     // `@` lists contexts, Tab inserts too.
     keys(&mut app, "@");
     assert!(render(&app).contains("@kitchen"), "{}", render(&app));
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Tab);
-    assert!(
-        render(&app).contains("home +House @kitchen _"),
-        "{}",
-        render(&app)
-    );
+    assert!(render(&app).contains("home @kitchen _"), "{}", render(&app));
     press(&mut app, KeyCode::Enter);
     let created = file_text(&fx, "Plan.md");
     assert!(
-        created.contains("House") && created.contains("kitchen"),
+        created.contains("home") && created.contains("kitchen"),
         "{created}"
     );
 }
@@ -2133,4 +2134,513 @@ fn focused_field_label_is_underlined_and_follows_tab() {
     assert_eq!(underlined(&app), vec!["Title"]);
     press(&mut app, KeyCode::Tab);
     assert_eq!(underlined(&app), vec!["When"]);
+}
+
+#[test]
+fn subtasks_start_collapsed_expand_and_complete_independently() {
+    let fx = Fixture::new();
+    fs::write(Path::new(&fx.vault).join("Child.md"), "---\ntags: [task]\nstatus: open\nscheduled: 2026-11-26\nparentId: Write report.md\nmystery: keep\n---\nChild notes\n").unwrap();
+    let mut app = fx.app();
+    app.connect();
+    assert!(
+        !app.today.items().iter().any(
+            |item| matches!(item, Item::Row(index) if app.today.rows()[*index].title == "Child")
+        )
+    );
+    select(&mut app, "Write report");
+    press(&mut app, KeyCode::Right);
+    assert!(render(&app).contains("Child"));
+    select(&mut app, "Child");
+    press(&mut app, KeyCode::Char(' '));
+    let child = String::from_utf8(fx.read("Child.md")).unwrap();
+    assert!(
+        child.contains("complete_instances:")
+            && child.contains("2026-11-26")
+            && child.contains("mystery: keep")
+            && child.ends_with("Child notes\n"),
+        "{child}"
+    );
+    assert_eq!(fx.read("Write report.md"), REPORT.as_bytes());
+    select(&mut app, "Write report");
+    press(&mut app, KeyCode::Left);
+    assert!(
+        !app.today.items().iter().any(
+            |item| matches!(item, Item::Row(index) if app.today.rows()[*index].title == "Child")
+        )
+    );
+}
+
+#[test]
+fn float_drawer_keeps_parents_and_moves_a_child_to_yesterday() {
+    let fx = Fixture::new();
+    fs::write(
+        Path::new(&fx.vault).join("Floating child.md"),
+        "---\ntags: [task]\nstatus: float\nparentId: Write report.md\nmystery: keep\n---\n",
+    )
+    .unwrap();
+    let mut app = fx.app();
+    app.connect();
+    press(&mut app, KeyCode::Char('f'));
+    assert!(app.today.float_open);
+    assert_eq!(app.today.float_items().len(), 1);
+    assert_eq!(app.today.selected_row().unwrap().title, "Write report");
+    press(&mut app, KeyCode::Right);
+    assert_eq!(app.today.float_items().len(), 2);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(app.today.selected_row().unwrap().title, "Floating child");
+    keys(&mut app, "my");
+    let bytes = String::from_utf8(fx.read("Floating child.md")).unwrap();
+    assert!(
+        bytes.contains("status: open")
+            && bytes.contains("scheduled: 2026-11-25")
+            && bytes.contains("mystery: keep"),
+        "{bytes}"
+    );
+    assert!(app.today.float_items().is_empty());
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.today.float_open);
+}
+
+#[test]
+fn add_subtask_and_schedule_yesterday_from_the_ordered_choices() {
+    let fx = Fixture::new();
+    let mut app = fx.app();
+    app.connect();
+    select(&mut app, "Write report");
+    press(&mut app, KeyCode::Char('A'));
+    keys(&mut app, "Subtask test");
+    press(&mut app, KeyCode::Tab);
+    press(&mut app, KeyCode::Left); // Today wraps to Yesterday.
+    let screen = render(&app);
+    assert!(screen.contains("Yesterday"), "{screen}");
+    press(&mut app, KeyCode::Enter);
+    let bytes = String::from_utf8(fx.read("Subtask test.md")).unwrap();
+    assert!(
+        bytes.contains("parentId: Write report.md") && bytes.contains("scheduled: 2026-11-25"),
+        "{bytes}"
+    );
+}
+
+#[test]
+fn explicit_picker_year_allows_past_dates() {
+    let mut picker = crate::prompt::Picker::at(NaiveDate::from_ymd_opt(2026, 11, 26).unwrap());
+    picker.month = 2;
+    picker.day = 28;
+    assert_eq!(picker.date(), NaiveDate::from_ymd_opt(2026, 2, 28).unwrap());
+    picker.focus = crate::prompt::Field::Year;
+    picker.bump(false);
+    assert_eq!(picker.date(), NaiveDate::from_ymd_opt(2025, 2, 28).unwrap());
+}
+
+#[test]
+fn imported_cyclic_and_orphan_parent_links_stay_visible() {
+    let fx = Fixture::new();
+    for (name, parent) in [
+        ("Cycle a", "Cycle b.md"),
+        ("Cycle b", "Cycle a.md"),
+        ("Orphan", "Absent.md"),
+    ] {
+        fs::write(
+            Path::new(&fx.vault).join(format!("{name}.md")),
+            format!("---\ntags: [task]\nstatus: float\nparentId: {parent}\n---\n"),
+        )
+        .unwrap();
+    }
+    let mut app = fx.app();
+    app.connect();
+    press(&mut app, KeyCode::Char('f'));
+    select(&mut app, "Cycle a");
+    press(&mut app, KeyCode::Right);
+    let titles: Vec<_> = app
+        .today
+        .float_items()
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::Row(index) => Some(app.today.rows()[index].title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        titles.contains(&"Cycle a") && titles.contains(&"Cycle b") && titles.contains(&"Orphan"),
+        "{titles:?}"
+    );
+}
+
+#[test]
+fn plus_in_title_chooses_a_multiword_parent_without_entering_title_text() {
+    let fx = Fixture::new();
+    let mut app = fx.app();
+    app.connect();
+    new_task(&mut app, "Small child ");
+    keys(&mut app, "+errand late"); // terms can be in either order
+    assert!(render(&app).contains("Choose parent task"));
+    press(&mut app, KeyCode::Enter);
+    assert!(!Path::new(&fx.vault).join("Small child.md").exists());
+    press(&mut app, KeyCode::Enter);
+    let raw = file_text(&fx, "Small child.md");
+    assert!(raw.contains("parentId: Late errand.md"), "{raw}");
+    assert!(
+        !Path::new(&fx.vault)
+            .join("Small child +errand late.md")
+            .exists()
+    );
+}
+
+#[test]
+fn plus_on_row_reparents_only_on_save_and_can_clear_parent() {
+    let fx = Fixture::new();
+    let mut app = fx.app();
+    app.connect();
+    select(&mut app, "Write report");
+    let before = fx.read("Write report.md");
+    keys(&mut app, "+late errand");
+    press(&mut app, KeyCode::Enter); // choose
+    assert_eq!(fx.read("Write report.md"), before);
+    press(&mut app, KeyCode::Enter); // save
+    let raw = file_text(&fx, "Write report.md");
+    assert!(
+        raw.contains("parentId: Late errand.md") && raw.ends_with("Body text\n"),
+        "{raw}"
+    );
+    let parent = app
+        .today
+        .rows()
+        .iter()
+        .find(|row| row.title == "Late errand")
+        .unwrap()
+        .id
+        .clone();
+    app.today.open_task_tree(&parent);
+    select(&mut app, "Write report");
+    keys(&mut app, "+");
+    press(&mut app, KeyCode::Up); // first candidate -> No parent
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter);
+    assert!(!file_text(&fx, "Write report.md").contains("parentId:"));
+}
+
+#[test]
+fn parent_picker_cancel_preserves_form_task_and_usage_cache() {
+    let fx = Fixture::new();
+    let mut app = fx.app();
+    app.connect();
+    select(&mut app, "Write report");
+    let before = fx.all_bytes();
+    keys(&mut app, "+late errand");
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Enter); // unchanged form
+    assert_eq!(fx.all_bytes(), before);
+    assert!(!fx.cache.exists());
+    select(&mut app, "Write report");
+    keys(&mut app, "+late errand");
+    press(&mut app, KeyCode::Enter); // selected in form only
+    press(&mut app, KeyCode::Esc); // whole edit cancelled
+    assert_eq!(fx.all_bytes(), before);
+    assert!(!fx.cache.exists());
+}
+
+#[test]
+fn parent_picker_excludes_self_descendants_and_habits() {
+    let fx = Fixture::new();
+    fs::write(
+        Path::new(&fx.vault).join("Child.md"),
+        "---\ntags: [task]\nstatus: open\nscheduled: 2026-11-26\nparentId: Write report.md\n---\n",
+    )
+    .unwrap();
+    fs::write(
+        Path::new(&fx.vault).join("Grandchild.md"),
+        "---\ntags: [task]\nstatus: float\nparentId: Child.md\n---\n",
+    )
+    .unwrap();
+    let mut app = fx.app();
+    app.connect();
+    select(&mut app, "Write report");
+    keys(&mut app, "+");
+    let screen = render(&app);
+    let picker = match app.prompt.as_ref().unwrap() {
+        crate::prompt::Prompt::NewTask(form) => form.parent_picker.as_ref().unwrap(),
+        _ => unreachable!(),
+    };
+    let body: String = picker.lines().iter().map(|line| line.to_string()).collect();
+    assert!(
+        !body.contains("Write report")
+            && !body.contains("Child")
+            && !body.contains("Grandchild")
+            && !body.contains("Drink Water"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn saved_parent_choices_rank_first_and_survive_reopen() {
+    let fx = Fixture::new();
+    fs::write(Path::new(&fx.vault).join("Z active.md"), "---\ntags: [task]\nstatus: open\nscheduled: 2026-11-26\ntimeEntries: [{date: 2026-11-26, minutes: 25}]\n---\n").unwrap();
+    let mut app = fx.app();
+    app.connect();
+    new_task(&mut app, "First ");
+    keys(&mut app, "+");
+    let picker = match app.prompt.as_ref().unwrap() {
+        crate::prompt::Prompt::NewTask(form) => form.parent_picker.as_ref().unwrap(),
+        _ => unreachable!(),
+    };
+    assert_eq!(
+        picker.selected().as_deref(),
+        Some("Z active.md"),
+        "activity seeds the initial order"
+    );
+    keys(&mut app, "write report");
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter);
+    let mut reopened = fx.app();
+    reopened.connect();
+    new_task(&mut reopened, "Second ");
+    keys(&mut reopened, "+");
+    let picker = match reopened.prompt.as_ref().unwrap() {
+        crate::prompt::Prompt::NewTask(form) => form.parent_picker.as_ref().unwrap(),
+        _ => unreachable!(),
+    };
+    assert_eq!(picker.selected().as_deref(), Some("Write report.md"));
+}
+
+#[test]
+fn literal_plus_inside_a_word_and_habit_increment_keep_their_meaning() {
+    let fx = habit_fixture();
+    let mut app = fx.app();
+    app.connect();
+    new_task(&mut app, "Learn C++");
+    press(&mut app, KeyCode::Enter);
+    assert!(Path::new(&fx.vault).join("Learn C++.md").exists());
+    app.view = crate::app::View::Habits;
+    select_habit(&mut app, "Cigs");
+    keys(&mut app, "+");
+    assert!(app.prompt.is_none());
+    assert!(file_text(&fx, "Cigs.md").contains("habit_entries"));
+}
+
+#[test]
+fn current_child_keeps_future_parent_context_without_future_siblings() {
+    let fx = Fixture::new();
+    for (name, date, parent) in [
+        ("Future parent", "2026-12-01", None),
+        ("Current child", "2026-11-26", Some("Future parent.md")),
+        ("Future sibling", "2026-12-01", Some("Future parent.md")),
+    ] {
+        fs::write(
+            Path::new(&fx.vault).join(format!("{name}.md")),
+            format!(
+                "---\ntags: [task]\nstatus: open\nscheduled: {date}\n{}---\n",
+                parent.map_or(String::new(), |parent| format!("parentId: {parent}\n"))
+            ),
+        )
+        .unwrap();
+    }
+    let mut app = fx.app();
+    app.connect();
+    assert!(!app.today.is_expanded(crate::engine::Group::Upcoming));
+    select(&mut app, "Future parent");
+    press(&mut app, KeyCode::Right);
+    assert!(render(&app).contains("Current child"));
+    assert!(!render(&app).contains("Future sibling"));
+    select(&mut app, "Current child");
+    press(&mut app, KeyCode::Left);
+    assert_eq!(app.today.selected_row().unwrap().title, "Future parent");
+    press(&mut app, KeyCode::Left); // Collapse the contextual parent.
+    press(&mut app, KeyCode::Left); // Fold its visible Now section, not Upcoming.
+    assert_eq!(
+        app.today.items()[app.today.cursor],
+        Item::Header(crate::engine::Group::Now)
+    );
+    assert!(!app.today.is_expanded(crate::engine::Group::Now));
+}
+
+#[test]
+fn float_tree_contains_only_floats_and_their_ancestor_context() {
+    let fx = Fixture::new();
+    for (name, parent, floating) in [
+        ("Float child", "Write report.md", true),
+        ("Dated sibling", "Write report.md", false),
+        ("Dated descendant", "Float child.md", false),
+    ] {
+        fs::write(
+            Path::new(&fx.vault).join(format!("{name}.md")),
+            format!(
+                "---\ntags: [task]\nstatus: {}\nscheduled: 2026-11-26\nparentId: {parent}\n---\n",
+                if floating { "float" } else { "open" }
+            ),
+        )
+        .unwrap();
+    }
+    let mut app = fx.app();
+    app.connect();
+    press(&mut app, KeyCode::Char('f'));
+    select(&mut app, "Write report");
+    press(&mut app, KeyCode::Right);
+    select(&mut app, "Float child");
+    press(&mut app, KeyCode::Right);
+    let titles: Vec<_> = app
+        .today
+        .float_items()
+        .iter()
+        .filter_map(|item| match item {
+            Item::Row(index) => Some(app.today.rows()[*index].title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(titles, ["Write report", "Float child"]);
+}
+
+#[test]
+fn recurring_hierarchy_matches_occurrences_and_keeps_unmatched_children() {
+    use crate::engine::{DaySnapshot, Group};
+    let fx = Fixture::new();
+    let mut app = fx.app();
+    app.connect();
+    let template = app.today.rows()[0].clone();
+    let row = |id: &str, parent: Option<&str>, date: &str, group| {
+        let mut row = template.clone();
+        row.id = id.into();
+        row.title = id.into();
+        row.parent_id = parent.map(str::to_owned);
+        row.instance_date = Some(date.into());
+        row.group = group;
+        row
+    };
+    app.today.set_snapshot(DaySnapshot {
+        rows: vec![
+            row("Parent", None, "2026-11-26", Group::Now),
+            row("Child", Some("Parent"), "2026-11-26", Group::Now),
+            row("Parent", None, "2026-11-25", Group::Past),
+            row("Child", Some("Parent"), "2026-11-25", Group::Past),
+            row("Child", Some("Parent"), "2026-11-24", Group::Past),
+        ],
+        ..DaySnapshot::default()
+    });
+    let roots: Vec<_> = app
+        .today
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            Item::Row(index) => Some(*index),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(roots, [0, 0, 2]);
+    // Expand every parent context separately; sharing a document does not
+    // share disclosure state across occurrences or sections.
+    app.today.cursor = 1;
+    press(&mut app, KeyCode::Right);
+    assert_eq!(
+        app.today
+            .items()
+            .iter()
+            .filter(|item| **item == Item::Row(1))
+            .count(),
+        1
+    );
+    assert!(!app.today.items().contains(&Item::Row(3)));
+    let at = app
+        .today
+        .items()
+        .iter()
+        .enumerate()
+        .rfind(|(_, item)| **item == Item::Row(0))
+        .unwrap()
+        .0;
+    app.today.cursor = at;
+    press(&mut app, KeyCode::Right);
+    let at = app
+        .today
+        .items()
+        .iter()
+        .position(|item| *item == Item::Row(2))
+        .unwrap();
+    app.today.cursor = at;
+    press(&mut app, KeyCode::Right);
+    for child in [1, 3, 4] {
+        assert_eq!(
+            app.today
+                .items()
+                .iter()
+                .filter(|item| **item == Item::Row(child))
+                .count(),
+            1
+        );
+    }
+    let at = app
+        .today
+        .items()
+        .iter()
+        .enumerate()
+        .rfind(|(_, item)| **item == Item::Row(0))
+        .unwrap()
+        .0;
+    app.today.cursor = at;
+    app.today
+        .set_snapshot(app.today.snapshot().unwrap().clone());
+    assert_eq!(
+        app.today.cursor, at,
+        "refresh preserves the contextual ancestor's visible section"
+    );
+    let items = app.today.items();
+    assert!(
+        items.iter().position(|item| *item == Item::Row(4)).unwrap()
+            < items.iter().position(|item| *item == Item::Row(2)).unwrap()
+    );
+}
+
+#[test]
+fn subtask_creation_inherits_parent_effective_day_projects_and_contexts() {
+    let fx = Fixture::new();
+    fs::write(Path::new(&fx.vault).join("Late errand.md"), "---\ntags: [task, personal]\nstatus: open\nscheduled: 2026-11-24\nprojects: [Home repairs]\ncontexts: [at desk]\n---\n").unwrap();
+    let mut app = fx.app();
+    app.connect();
+    select(&mut app, "Late errand");
+    press(&mut app, KeyCode::Char('A'));
+    keys(&mut app, "Inherited child");
+    press(&mut app, KeyCode::Enter);
+    let raw = file_text(&fx, "Inherited child.md");
+    assert!(
+        raw.contains("scheduled: 2026-11-24") && raw.contains("parentId: Late errand.md"),
+        "{raw}"
+    );
+    assert!(
+        raw.contains("Home repairs") && raw.contains("at desk") && !raw.contains("personal"),
+        "{raw}"
+    );
+    let child = app
+        .today
+        .rows()
+        .iter()
+        .find(|row| row.title == "Inherited child")
+        .unwrap();
+    assert_eq!(child.projects, ["Home repairs"]);
+    assert_eq!(child.contexts, ["at desk"]);
+    assert_eq!(child.tags, ["task"]);
+}
+
+#[test]
+fn cycle_root_ignores_lexically_earlier_descendants() {
+    let fx = Fixture::new();
+    for (name, parent) in [
+        ("Cycle b", "Cycle c.md"),
+        ("Cycle c", "Cycle b.md"),
+        ("A descendant", "Cycle c.md"),
+    ] {
+        fs::write(
+            Path::new(&fx.vault).join(format!("{name}.md")),
+            format!("---\ntags: [task]\nstatus: float\nparentId: {parent}\n---\n"),
+        )
+        .unwrap();
+    }
+    let mut app = fx.app();
+    app.connect();
+    press(&mut app, KeyCode::Char('f'));
+    assert_eq!(app.today.float_items().len(), 1);
+    select(&mut app, "Cycle b");
+    press(&mut app, KeyCode::Right);
+    select(&mut app, "Cycle c");
+    press(&mut app, KeyCode::Right);
+    select(&mut app, "A descendant");
+    press(&mut app, KeyCode::Left);
+    assert_eq!(app.today.selected_row().unwrap().title, "Cycle c");
 }

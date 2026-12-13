@@ -30,6 +30,7 @@ pub enum Change<T> {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TaskEdit {
+    pub parent_id: Change<String>,
     pub scheduled: Change<NaiveDate>,
     pub due: Change<NaiveDate>,
     pub floating: Option<bool>,
@@ -406,6 +407,14 @@ fn metadata(
     edit: &TaskEdit,
 ) -> Result<Vec<(&'static str, Edit)>, CommandError> {
     let mut edits = Vec::new();
+    match &edit.parent_id {
+        Change::Keep => {}
+        Change::Clear => edits.push(("parentId", Edit::Remove)),
+        Change::Set(parent) if parent.trim().is_empty() => {
+            return Err(CommandError::InvalidField("parentId"));
+        }
+        Change::Set(parent) => edits.push(("parentId", Edit::Set(Value::String(parent.clone())))),
+    }
     for (key, change) in [("scheduled", &edit.scheduled), ("due", &edit.due)] {
         match change {
             Change::Keep => {}

@@ -121,11 +121,18 @@
           version = "0.1.0";
           src = pkgs.lib.fileset.toSource {
             root = ./.;
-            fileset = pkgs.lib.fileset.unions [
-              ./crates/daylight-core
-              ./crates/daylight-protocol
-              ./crates/day-tui
-            ];
+            # Keep local path builds source-only, just like clean Git inputs.
+            fileset = with pkgs.lib.fileset; difference
+              (unions [
+                ./crates/daylight-core
+                ./crates/daylight-protocol
+                ./crates/day-tui
+              ])
+              (unions [
+                (maybeMissing ./crates/daylight-core/target)
+                (maybeMissing ./crates/daylight-protocol/target)
+                (maybeMissing ./crates/day-tui/target)
+              ]);
           };
           cargoRoot = "crates/day-tui";
           buildAndTestSubdir = "crates/day-tui";

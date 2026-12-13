@@ -42,6 +42,7 @@ pub struct RowId {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskRow {
+    pub parent_id: Option<String>,
     pub id: RowId,
     pub filename: String,
     pub title: String,
@@ -110,6 +111,7 @@ enum Status {
 }
 
 struct TaskData {
+    parent_id: Option<String>,
     tags: Vec<String>,
     contexts: Vec<String>,
     projects: Vec<String>,
@@ -165,6 +167,9 @@ impl TaskData {
             };
             // Rule errors are handled below with their specific diagnostic text.
             Ok(Some(Self {
+                parent_id: fields::text(document, "parentId")?
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned),
                 habit: tags.iter().any(|tag| tag == "habit"),
                 tags,
                 contexts: fields::strings(document, "contexts")?,
@@ -271,6 +276,7 @@ impl TaskData {
             self.base_score(day)
         };
         TaskRow {
+            parent_id: self.parent_id.clone(),
             id: RowId {
                 document_id: source.id.into(),
                 instance_date: instance,
@@ -373,6 +379,7 @@ pub enum CalendarReason {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CalendarEntry {
+    pub parent_id: Option<String>,
     pub document_id: String,
     pub filename: String,
     pub title: String,
@@ -427,6 +434,9 @@ pub fn project_calendar(
         let Ok(Some(task)) = TaskData::read(source.document, start) else {
             continue;
         };
+        if task.status == Status::Float {
+            continue;
+        }
         let title = source
             .filename
             .strip_suffix(".md")
@@ -435,6 +445,10 @@ pub fn project_calendar(
         for (index, day) in days.iter().enumerate() {
             let minutes = time_on_day(source.document, *day).unwrap_or(0);
             let entry = |instance_date, reason, completed| CalendarEntry {
+                parent_id: task
+                    .parent_id
+                    .as_deref()
+                    .map(|parent| resolve_parent_id(sources, parent).to_owned()),
                 document_id: source.id.to_owned(),
                 filename: source.filename.to_owned(),
                 title: title.clone(),
@@ -524,7 +538,11 @@ pub fn project_day(sources: &[Source<'_>], day: NaiveDate) -> DaySnapshot {
                 if task.habit {
                     continue;
                 }
-                for row in task.project(*source, day) {
+                for mut row in task.project(*source, day) {
+                    row.parent_id = row
+                        .parent_id
+                        .as_deref()
+                        .map(|parent| resolve_parent_id(sources, parent).to_owned());
                     match row.group {
                         DateGroup::Now => snapshot.now.push(row),
                         DateGroup::Past => snapshot.past.push(row),
@@ -786,4 +804,23 @@ fn accept_source<'a>(
         return false;
     }
     true
+}
+
+/// The old Svelte store derived task IDs from a JavaScript UTF-16 filename hash.
+/// Read those links without rewriting files; new links use storage logical IDs.
+pub(crate) fn legacy_task_id(filename: &str) -> String {
+    let hash = filename.encode_utf16().fold(0_i32, |hash, ch| {
+        hash.wrapping_mul(31).wrapping_add(i32::from(ch))
+    });
+    format!("md-{:08x}", hash.unsigned_abs())
+}
+
+fn resolve_parent_id<'a>(sources: &'a [Source<'_>], parent: &'a str) -> &'a str {
+    if let Some(source) = sources.iter().find(|source| source.id == parent) {
+        return source.id;
+    }
+    sources
+        .iter()
+        .find(|source| source.filename == parent || legacy_task_id(source.filename) == parent)
+        .map_or(parent, |source| source.id)
 }

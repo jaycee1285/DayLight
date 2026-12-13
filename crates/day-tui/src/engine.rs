@@ -1,6 +1,6 @@
 //! The only module that talks to `daylight-protocol`. Everything here is a JSON
 //! request out and a typed view of the JSON response back: day-tui never parses
-//! YAML, computes groups, completion or minutes, or writes a file itself.
+//! YAML, computes groups, completion or minutes, or writes task files itself.
 use chrono::{DateTime, Local, NaiveDate, SecondsFormat};
 use daylight_core::engine::Engine;
 use daylight_core::storage::filesystem::FilesystemStorage;
@@ -70,6 +70,7 @@ impl Group {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub id: String,
+    pub parent_id: Option<String>,
     pub instance_date: Option<String>,
     pub title: String,
     pub group: Group,
@@ -225,6 +226,7 @@ fn strings(value: &Value) -> Vec<String> {
 fn parse_row(value: &Value) -> Option<Row> {
     Some(Row {
         id: text(&value["id"])?,
+        parent_id: text(&value["parent_id"]),
         instance_date: text(&value["instance_date"]),
         title: text(&value["title"])?,
         group: Group::parse(value["group"].as_str()?)?,

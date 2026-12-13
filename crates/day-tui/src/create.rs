@@ -6,7 +6,7 @@ use crate::app::App;
 use crate::dates::day_name;
 use crate::engine::{HabitKind, HabitRow, Row};
 use crate::field;
-use crate::prompt::{Picker, Prompt, picker_lines, resolve_date};
+use crate::prompt::{Picker, Prompt, picker_lines};
 use crate::suggest::{self, Catalog, TitleKind};
 use crate::theme;
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
@@ -214,16 +214,24 @@ pub enum When {
     Tomorrow,
     Pick,
     Someday,
+    Yesterday,
 }
 
 impl When {
-    const ALL: [When; 4] = [When::Today, When::Tomorrow, When::Pick, When::Someday];
+    const ALL: [When; 5] = [
+        When::Today,
+        When::Tomorrow,
+        When::Pick,
+        When::Someday,
+        When::Yesterday,
+    ];
     fn label(self) -> &'static str {
         match self {
             When::Today => "Today",
             When::Tomorrow => "Tomorrow",
-            When::Pick => "Pick date",
-            When::Someday => "Someday",
+            When::Pick => "Date Picker",
+            When::Someday => "Float",
+            When::Yesterday => "Yesterday",
         }
     }
 }
@@ -246,6 +254,7 @@ pub enum TaskField {
 pub struct EditTask {
     pub id: String,
     pub title: String,
+    parent_id: Option<String>,
     /// (floating, scheduled/effective day) as the row had them.
     when_key: (bool, Option<NaiveDate>),
     rule: Option<String>,
@@ -280,6 +289,9 @@ fn sorted(list: &[String]) -> Vec<String> {
 #[derive(Clone, Debug)]
 pub struct TaskForm {
     pub title: String,
+    pub parent_id: Option<String>,
+    pub parent_picker: Option<crate::parents::ParentPicker>,
+    parent_chosen: bool,
     pub when: When,
     pub picked: Option<NaiveDate>,
     /// Open while the month/day picker is on screen.
@@ -296,6 +308,8 @@ pub struct TaskForm {
     /// The last key was a digit typed into Day of month.
     month_typing: bool,
     pub labels: String,
+    /// Keep inherited multiword labels intact until the user edits the field.
+    inherited_labels: Option<(String, Vec<String>, Vec<String>)>,
     pub focus: TaskField,
     pub error: Option<String>,
     today: NaiveDate,
@@ -324,11 +338,16 @@ impl TaskForm {
             (When::Today, None)
         } else if viewed == today + Duration::days(1) {
             (When::Tomorrow, None)
+        } else if viewed == today - Duration::days(1) {
+            (When::Yesterday, None)
         } else {
             (When::Pick, Some(viewed))
         };
         TaskForm {
             title: String::new(),
+            parent_id: None,
+            parent_picker: None,
+            parent_chosen: false,
             when,
             picked,
             picker: None,
@@ -341,6 +360,7 @@ impl TaskForm {
             month_day_touched: false,
             month_typing: false,
             labels: String::new(),
+            inherited_labels: None,
             focus: TaskField::Title,
             error: None,
             today,
@@ -367,8 +387,13 @@ impl TaskForm {
             None => (When::Someday, None),
             Some(day) if day == today => (When::Today, None),
             Some(day) if day == today + Duration::days(1) => (When::Tomorrow, None),
+            Some(day) if day == today - Duration::days(1) => (When::Yesterday, None),
             Some(day) => (When::Pick, Some(day)),
         };
+        if row.floating {
+            form.when = When::Someday;
+        }
+        form.parent_id = row.parent_id.clone();
         form.title = row.title.clone();
         form.labels = labels_text(row);
         let mut parts = None;
@@ -398,6 +423,7 @@ impl TaskForm {
         form.edit = Some(EditTask {
             id: row.id.clone(),
             title: row.title.clone(),
+            parent_id: row.parent_id.clone(),
             when_key: (row.floating, day),
             rule: row.recurrence.clone(),
             parts,
@@ -429,6 +455,7 @@ impl TaskForm {
             When::Tomorrow => Some(self.today + Duration::days(1)),
             When::Pick => Some(self.picked.unwrap_or(self.today)),
             When::Someday => None,
+            When::Yesterday => Some(self.today - Duration::days(1)),
         }
     }
 
@@ -529,7 +556,7 @@ impl TaskForm {
             return Ok(None);
         }
         let Some(start) = self.rule_day() else {
-            return Err("Someday tasks cannot repeat: a repeat needs a start date".into());
+            return Err("Float tasks cannot repeat: a repeat needs a start date".into());
         };
         let days = self.weekdays();
         if self.repeat == Repeat::Weekly && days.is_empty() {
@@ -599,7 +626,7 @@ impl TaskForm {
     /// Cycle When; Pick opens the picker, Someday clears any repeat.
     fn cycle_when(&mut self, forward: bool) {
         let at = When::ALL.iter().position(|w| *w == self.when).unwrap_or(0);
-        let next = (at + if forward { 1 } else { 3 }) % 4;
+        let next = (at + if forward { 1 } else { When::ALL.len() - 1 }) % When::ALL.len();
         self.when = When::ALL[next];
         self.when_touched = true;
         self.rule_start = None;
@@ -674,7 +701,10 @@ impl TaskForm {
 
 /// `a` on Today: the New task dialog, starting on the viewed day.
 pub fn open_task(app: &mut App) {
-    let form = TaskForm::new(app.today.day, app.clock.today(), app.catalog());
+    let mut form = TaskForm::new(app.today.day, app.clock.today(), app.catalog());
+    if app.today.float_open {
+        form.when = When::Someday;
+    }
     app.prompt = Some(Prompt::NewTask(Box::new(form)));
 }
 
@@ -687,8 +717,92 @@ pub fn open_edit_task(app: &mut App) {
     app.prompt = Some(Prompt::NewTask(Box::new(form)));
 }
 
+/// `A` adds a child to the selected task, using the same task editor.
+pub fn open_subtask(app: &mut App) {
+    let Some(parent) = app.today.selected_row().cloned() else {
+        return;
+    };
+    let day = parent
+        .effective_date
+        .as_deref()
+        .and_then(|day| NaiveDate::parse_from_str(day, "%Y-%m-%d").ok())
+        .unwrap_or(app.today.day);
+    let mut form = TaskForm::new(day, app.clock.today(), app.catalog());
+    form.parent_id = Some(parent.id.clone());
+    form.parent_chosen = true;
+    form.labels = parent
+        .projects
+        .iter()
+        .map(|project| format!("+{project}"))
+        .chain(parent.contexts.iter().map(|context| format!("@{context}")))
+        .collect::<Vec<_>>()
+        .join(" ");
+    form.inherited_labels = Some((
+        form.labels.clone(),
+        parent.projects.clone(),
+        parent.contexts.clone(),
+    ));
+    if parent.floating {
+        form.when = When::Someday;
+    }
+    app.today.open_task_tree(&parent.id);
+    app.prompt = Some(Prompt::NewTask(Box::new(form)));
+}
+
+/// `+` on a row starts an edit with its parent chooser open.
+pub fn open_parent(app: &mut App) {
+    let Some(row) = app.today.selected_row().cloned() else {
+        return;
+    };
+    let mut form = TaskForm::from_row(&row, app.clock.today(), app.catalog());
+    form.parent_picker = Some(crate::parents::ParentPicker::new(app, Some(&row.id)));
+    app.prompt = Some(Prompt::NewTask(Box::new(form)));
+}
+
+fn open_parent_picker(app: &App, form: &mut TaskForm) {
+    form.list = None;
+    let own = form.own_id().or_else(|| {
+        form.catalog
+            .exact_title(&form.title, None)
+            .map(|entry| entry.id.as_str())
+    });
+    form.parent_picker = Some(crate::parents::ParentPicker::new(app, own));
+}
+
+fn marker_at_caret(text: &str, caret: Option<usize>) -> bool {
+    let at = caret
+        .unwrap_or_else(|| text.chars().count())
+        .min(text.chars().count());
+    at == 0 || text.chars().nth(at - 1).is_some_and(char::is_whitespace)
+}
+
 pub fn handle_task(app: &mut App, mut form: Box<TaskForm>, key: KeyEvent) -> bool {
-    let today = app.clock.today();
+    if let Some(mut picker) = form.parent_picker.take() {
+        match key.code {
+            KeyCode::Esc => {}
+            KeyCode::Enter => {
+                form.parent_id = picker.selected();
+                form.parent_chosen = true;
+            }
+            KeyCode::Up => {
+                picker.step(false);
+                form.parent_picker = Some(picker);
+            }
+            KeyCode::Down => {
+                picker.step(true);
+                form.parent_picker = Some(picker);
+            }
+            _ => {
+                let handled = picker.type_key(key);
+                form.parent_picker = Some(picker);
+                app.prompt = Some(Prompt::NewTask(form));
+                return handled;
+            }
+        }
+        app.prompt = Some(Prompt::NewTask(form));
+        return true;
+    }
+
     if let Some(picker) = form.picker.as_mut() {
         match key.code {
             KeyCode::Esc => {
@@ -698,12 +812,13 @@ pub fn handle_task(app: &mut App, mut form: Box<TaskForm>, key: KeyEvent) -> boo
                 }
             }
             KeyCode::Enter => {
-                form.picked = Some(resolve_date(picker.month, picker.day, today));
+                form.picked = Some(picker.date());
                 form.picker = None;
                 form.when_touched = true;
                 form.rule_start = None;
             }
-            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => picker.switch(),
+            KeyCode::Right | KeyCode::Tab => picker.switch(),
+            KeyCode::Left | KeyCode::BackTab => picker.switch_back(),
             KeyCode::Up => picker.bump(true),
             KeyCode::Down => picker.bump(false),
             KeyCode::Char(ch) if ch.is_ascii_digit() => picker.digit(ch.to_digit(10).unwrap_or(0)),
@@ -723,6 +838,18 @@ pub fn handle_task(app: &mut App, mut form: Box<TaskForm>, key: KeyEvent) -> boo
         form.confirm_delete = editing;
         app.prompt = Some(Prompt::NewTask(form));
         return editing;
+    }
+    let marker = key.code == KeyCode::Char('+')
+        && !key.modifiers.contains(KeyModifiers::CONTROL)
+        && match form.focus {
+            TaskField::Title => marker_at_caret(&form.title, form.caret),
+            TaskField::Labels => marker_at_caret(&form.labels, form.caret),
+            _ => false,
+        };
+    if marker {
+        open_parent_picker(app, &mut form);
+        app.prompt = Some(Prompt::NewTask(form));
+        return true;
     }
     if let Some(at) = form.list {
         return handle_list(app, form, at, key);
@@ -898,6 +1025,9 @@ fn submit_edit(app: &mut App, mut form: Box<TaskForm>) -> bool {
     let labels = parse_capture_labels(&form.labels);
     let when_key = (form.when == When::Someday, form.start());
     let mut fields = serde_json::Map::new();
+    if form.parent_id != edit.parent_id {
+        fields.insert("parent_id".into(), json!(form.parent_id));
+    }
     if form.when_touched && when_key != edit.when_key {
         fields.insert(
             "scheduled".into(),
@@ -919,6 +1049,11 @@ fn submit_edit(app: &mut App, mut form: Box<TaskForm>) -> bool {
     // Semantic, not textual: BYDAY=SA,TU read and shown untouched is no change.
     let rule_changed = form.custom_rule.is_none() && form.parts() != edit.parts;
     if title == edit.title && fields.is_empty() && !rule_changed {
+        if form.parent_chosen
+            && let Some(parent) = &form.parent_id
+        {
+            crate::parents::remember(app, parent);
+        }
         app.info("No changes, nothing written");
         return true;
     }
@@ -944,6 +1079,7 @@ fn submit_edit(app: &mut App, mut form: Box<TaskForm>) -> bool {
             &format!("Saved \"{title}\""),
         );
         if result.is_ok() {
+            edit.parent_id = form.parent_id.clone();
             edit.when_key = when_key;
             edit.tags = labels.tags.clone();
             edit.projects = labels.projects.clone();
@@ -968,6 +1104,11 @@ fn submit_edit(app: &mut App, mut form: Box<TaskForm>) -> bool {
     }
     match result {
         Ok(()) => {
+            if form.parent_chosen
+                && let Some(parent) = &form.parent_id
+            {
+                crate::parents::remember(app, parent);
+            }
             let undo = if app.last_write.is_some() {
                 " — u to undo"
             } else {
@@ -1001,15 +1142,29 @@ fn submit_task(app: &mut App, mut form: Box<TaskForm>) -> bool {
         app.prompt = Some(Prompt::NewTask(form));
         return true;
     }
-    let request = json!({
+    let mut request = json!({
         "title": title,
         "scheduled": form.start().map(|day| day.to_string()),
         "floating": form.when == When::Someday,
+        "parent_id": form.parent_id,
         "labels": form.labels.trim(),
         "recurrence": rule.unwrap_or(None),
     });
+    if let Some((labels, projects, contexts)) = &form.inherited_labels
+        && labels == &form.labels
+    {
+        request["labels"] = json!("");
+        request["projects"] = json!(projects);
+        request["contexts"] = json!(contexts);
+    }
     match app.add("add_task", request, &title, false) {
-        Ok(()) => {}
+        Ok(()) => {
+            if form.parent_chosen
+                && let Some(parent) = &form.parent_id
+            {
+                crate::parents::remember(app, parent);
+            }
+        }
         Err(message) => {
             form.error = Some(message);
             app.prompt = Some(Prompt::NewTask(form));
@@ -1480,6 +1635,10 @@ fn buttons(error: &Option<String>, create: &str) -> Vec<Line<'static>> {
 }
 
 pub fn task_view(form: &TaskForm, today: NaiveDate) -> (String, Vec<Line<'static>>) {
+    if let Some(picker) = &form.parent_picker {
+        return ("Choose parent task".into(), picker.lines());
+    }
+
     if let Some(picker) = &form.picker {
         return (
             "New task: pick a date".into(),
@@ -1488,13 +1647,19 @@ pub fn task_view(form: &TaskForm, today: NaiveDate) -> (String, Vec<Line<'static
     }
     let at = |field| form.focus == field;
     let mut lines = Vec::new();
+    if let Some(parent) = &form.parent_id {
+        lines.push(Line::styled(
+            crate::today::fit(&format!("Parent: {parent}  (+ changes parent)"), 76),
+            theme::muted(),
+        ));
+    }
 
     let suggestions = form.suggestions();
     let (value, width) = field::spans(&form.title, form.caret, at(TaskField::Title), 30);
     let title_keys = if at(TaskField::Title) && !suggestions.is_empty() {
-        "type · ↓ suggestions"
+        "↓ suggest · + parent"
     } else {
-        "type · ←/→ Home End · Del"
+        "type · + parent"
     };
     lines.push(row(at(TaskField::Title), "Title", value, width, title_keys));
     if at(TaskField::Title) {
@@ -1540,7 +1705,7 @@ pub fn task_view(form: &TaskForm, today: NaiveDate) -> (String, Vec<Line<'static
     }
     if form.when == When::Someday && form.custom_rule.is_none() {
         lines.push(Line::styled(
-            "          Someday tasks cannot repeat (a repeat needs a start date)",
+            "          Float tasks cannot repeat (a repeat needs a start date)",
             theme::warning(),
         ));
     }
@@ -1618,7 +1783,7 @@ pub fn task_view(form: &TaskForm, today: NaiveDate) -> (String, Vec<Line<'static
         if at(TaskField::Labels) && !suggestions.is_empty() {
             "↓ suggestions"
         } else {
-            "tags  +project  @context"
+            "tags  @context  +parent"
         },
     ));
     if at(TaskField::Labels) {
@@ -1643,6 +1808,7 @@ pub fn task_view(form: &TaskForm, today: NaiveDate) -> (String, Vec<Line<'static
     }
     let title = match &form.edit {
         Some(edit) => format!("Edit \"{}\"", edit.title),
+        None if form.parent_id.is_some() => "New subtask".into(),
         None => "New task".into(),
     };
     (title, lines)
@@ -1674,7 +1840,7 @@ pub fn habit_view(form: &HabitForm) -> (String, Vec<Line<'static>>) {
         "Title",
         value,
         width,
-        "type · ←/→ Home End · Del",
+        "type · + parent",
     ));
 
     let labels = ["Check", "Target", "Limit"].map(str::to_owned);

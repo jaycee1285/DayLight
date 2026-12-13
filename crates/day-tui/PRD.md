@@ -15,6 +15,30 @@ the data model. Written 2026-11-15 from a session that read all three existing c
 
 ---
 
+## Subtasks and floats (2026-12-10)
+
+The shared crate's [behavior register](../daylight-core/BEHAVIOR.md) governs the task model.
+A child is its own task file; `parentId` points at the parent's filename including `.md`.
+Parents and children keep independent scheduling, completion, recurrence, notes and logged time.
+Every task view starts with children collapsed. Right/Enter opens a parent, Left folds it,
+and `A` adds a child to the selected task through the ordinary task form.
+`+` on a task row or at a word boundary in add/edit Title or Labels opens the parent
+chooser. Search multiword titles, Enter selects and a second Enter saves the form;
+No parent detaches, and Esc preserves the existing relationship. The chooser excludes
+self/descendants/habits and ranks accepted choices with a per-vault frecency cache.
+
+`f`/`F` opens the right-side Floats fly-in from Today or Habits. It uses the editor's
+lower-40% drawer footprint, shows parent context for floating children, and starts collapsed.
+`a` in the drawer defaults to Float; `m` moves the selected task. Assigning any date, including
+a past date, changes a float to open. The add/edit and move options are ordered
+**Today | Tomorrow | Date Picker | Float | Yesterday**. The picker has an explicit year;
+it no longer silently rolls past dates into next year.
+
+Interactive launch with the drawer open: `day-tui --float-panel`. Headless flags share the
+same protocol and never initialize a terminal: `--list --day YYYY-MM-DD`, `--float`, `--add`,
+`--edit`, `--move`, `--log-time`, `--complete`, `--incomplete`. `--help` documents fields and IDs.
+Opening a view or querying a day still never writes task files.
+
 ## 1. Ground rules (non-negotiable)
 
 1. **The Markdown files are the database.** `~/syncthing/DayLight/Tasks/*.md`, YAML frontmatter.

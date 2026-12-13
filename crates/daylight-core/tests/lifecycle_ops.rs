@@ -215,3 +215,203 @@ fn cancelled_is_wrapped_and_not_materialized() {
         .unwrap();
     assert_eq!(vault.read("Dropped.md").unwrap(), raw);
 }
+
+#[test]
+fn subtasks_are_independent_files_and_parent_edits_refuse_missing_or_cyclic_links() {
+    use daylight_core::commands::{Change, TaskEdit};
+    use daylight_core::creation::TaskDraft;
+    let vault = TempVault::new();
+    vault.write("Parent.md", ONE_OFF);
+    let engine = open(&vault);
+    let draft = TaskDraft {
+        parent_id: Some("Parent.md".into()),
+        floating: true,
+        body: "Child notes\n".into(),
+        ..Default::default()
+    };
+    engine
+        .add_task("Child", &draft, query().today, STAMP)
+        .unwrap();
+    let raw = vault.read("Child.md").unwrap();
+    assert!(raw.contains("parentId: Parent.md"), "{raw}");
+    assert!(raw.ends_with("Child notes\n"));
+    let snapshot = engine.snapshot(query()).unwrap();
+    let child = snapshot
+        .day
+        .rows()
+        .find(|row| row.title == "Child")
+        .unwrap();
+    assert_eq!(child.parent_id.as_deref(), Some("Parent.md"));
+    assert!(child.floating);
+    assert_eq!(child.group, DateGroup::Upcoming);
+    for (child, parent) in [
+        ("Child.md", "Missing.md"),
+        ("Child.md", "Child.md"),
+        ("Parent.md", "Child.md"),
+    ] {
+        let result = engine.execute(
+            child,
+            revision(&engine, child),
+            &Command::Edit(TaskEdit {
+                parent_id: Change::Set(parent.into()),
+                ..Default::default()
+            }),
+            STAMP,
+        );
+        assert!(result.is_err(), "{child} -> {parent}");
+    }
+    assert_eq!(vault.read("Child.md").unwrap(), raw);
+    assert_eq!(vault.read("Parent.md").unwrap(), ONE_OFF);
+    engine
+        .execute(
+            "Child.md",
+            revision(&engine, "Child.md"),
+            &Command::Edit(TaskEdit {
+                parent_id: Change::Clear,
+                ..Default::default()
+            }),
+            STAMP,
+        )
+        .unwrap();
+    assert!(!vault.read("Child.md").unwrap().contains("parentId:"));
+}
+
+#[test]
+fn capturing_an_existing_title_cannot_silently_reparent_it() {
+    use daylight_core::creation::TaskDraft;
+    let vault = TempVault::new();
+    for name in ["Parent.md", "Other.md", "Existing.md"] {
+        vault.write(name, ONE_OFF);
+    }
+    let engine = open(&vault);
+    let draft = TaskDraft {
+        parent_id: Some("Parent.md".into()),
+        ..Default::default()
+    };
+    assert!(matches!(
+        engine.add_task("Existing", &draft, query().today, STAMP),
+        Err(EngineError::TitleConflict(_))
+    ));
+    engine
+        .add_task("Child", &draft, query().today, STAMP)
+        .unwrap();
+    let raw = vault.read("Child.md").unwrap();
+    assert!(
+        engine
+            .add_task("Child", &draft, query().today, STAMP)
+            .is_ok()
+    );
+    let other = TaskDraft {
+        parent_id: Some("Other.md".into()),
+        ..Default::default()
+    };
+    assert!(matches!(
+        engine.add_task("Child", &other, query().today, STAMP),
+        Err(EngineError::TitleConflict(_))
+    ));
+    assert_eq!(vault.read("Child.md").unwrap(), raw);
+}
+
+#[test]
+fn parent_rename_retargets_child_links_and_survives_restart() {
+    let vault = TempVault::new();
+    vault.write("Parent.md", ONE_OFF);
+    vault.write(
+        "Child.md",
+        &ONE_OFF.replace("tags: [task]", "tags: [task]\nparentId: md-0d27e6c5"),
+    );
+    let engine = open(&vault);
+    let before = vault.read("Child.md").unwrap();
+    engine
+        .rename(
+            "Parent.md",
+            revision(&engine, "Parent.md"),
+            "Renamed parent",
+        )
+        .unwrap();
+    assert!(vault.read("Parent.md").is_none());
+    assert_eq!(
+        vault.read("Child.md").unwrap(),
+        before.replace("parentId: md-0d27e6c5", "parentId: Renamed parent.md")
+    );
+    let restarted = open(&vault);
+    let snapshot = restarted.snapshot(query()).unwrap();
+    assert_eq!(
+        snapshot
+            .day
+            .rows()
+            .find(|row| row.title == "Child")
+            .unwrap()
+            .parent_id
+            .as_deref(),
+        Some("Renamed parent.md")
+    );
+}
+
+#[test]
+fn parent_rename_refreshes_children_and_preserves_their_external_edits() {
+    let vault = TempVault::new();
+    vault.write("Parent.md", ONE_OFF);
+    for name in ["A child.md", "Z child.md"] {
+        vault.write(
+            name,
+            &ONE_OFF.replace("tags: [task]", "tags: [task]\nparentId: Parent.md"),
+        );
+    }
+    let engine = open(&vault);
+    let external = vault
+        .read("Z child.md")
+        .unwrap()
+        .replace("Body stays", "Edited elsewhere");
+    vault.write("Z child.md", &external);
+    engine
+        .rename("Parent.md", revision(&engine, "Parent.md"), "Renamed")
+        .unwrap();
+    assert!(vault.read("Parent.md").is_none());
+    assert_eq!(vault.read("Renamed.md").unwrap(), ONE_OFF);
+    assert!(
+        vault
+            .read("A child.md")
+            .unwrap()
+            .contains("parentId: Renamed.md")
+    );
+    assert_eq!(
+        vault.read("Z child.md").unwrap(),
+        external.replace("parentId: Parent.md", "parentId: Renamed.md")
+    );
+}
+
+#[test]
+fn float_keeps_dates_as_metadata_until_explicitly_moved_even_to_the_past() {
+    let vault = TempVault::new();
+    vault.write(
+        "Float.md",
+        &ONE_OFF.replace("status: open", "status: float"),
+    );
+    let engine = open(&vault);
+    let days = engine
+        .calendar(query().day, query().day, query().today)
+        .unwrap();
+    assert!(days.iter().all(|day| day.entries.is_empty()));
+    let past = parse_day("2026-11-27").unwrap();
+    engine
+        .execute(
+            "Float.md",
+            revision(&engine, "Float.md"),
+            &Command::Move {
+                instance_date: None,
+                target: past,
+            },
+            STAMP,
+        )
+        .unwrap();
+    let snapshot = engine.snapshot(query()).unwrap();
+    let row = snapshot
+        .day
+        .rows()
+        .find(|row| row.title == "Float")
+        .unwrap();
+    assert!(!row.floating);
+    assert_eq!(row.group, DateGroup::Past);
+    assert_eq!(row.effective_date, Some(past));
+}

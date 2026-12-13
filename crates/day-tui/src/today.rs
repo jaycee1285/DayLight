@@ -16,6 +16,7 @@ use ratatui::{
     widgets::Paragraph,
 };
 use serde_json::json;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
@@ -31,12 +32,23 @@ pub struct TodayState {
     /// Now and Past open (Past is the accountability debt); Upcoming and
     /// Wrapped collapsed with their counts visible.
     expanded: [bool; 4],
+    task_expanded: HashSet<(Option<Group>, String, Option<String>)>,
+    pub float_open: bool,
+    saved_cursor: usize,
     /// `#` picked a label: only rows carrying it are listed.
     pub filter: Option<LabelFilter>,
 }
 
 fn slot(group: Group) -> usize {
     Group::ALL.iter().position(|g| *g == group).unwrap_or(0)
+}
+
+/// A view contains its matching occurrences and their ancestors, never siblings
+/// pulled in merely because they share a parent document.
+struct TaskScope {
+    parents: Vec<Option<usize>>,
+    included: HashSet<usize>,
+    children: Vec<Vec<usize>>,
 }
 
 impl TodayState {
@@ -46,6 +58,9 @@ impl TodayState {
             snapshot: None,
             cursor: 0,
             expanded: [true, true, false, false],
+            task_expanded: HashSet::new(),
+            float_open: false,
+            saved_cursor: 0,
             filter: None,
         }
     }
@@ -75,19 +90,236 @@ impl TodayState {
         self.expanded[slot(group)]
     }
 
-    pub fn items(&self) -> Vec<Item> {
+    fn parent_indices(&self) -> Vec<Option<usize>> {
+        let rows = self.rows();
+        let mut documents: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (index, row) in rows.iter().enumerate() {
+            documents.entry(&row.id).or_default().push(index);
+        }
+        let raw: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let candidates = documents.get(row.parent_id.as_deref()?)?;
+                candidates
+                    .iter()
+                    .find(|index| rows[**index].instance_date == row.instance_date)
+                    .or_else(|| candidates.first())
+                    .copied()
+            })
+            .collect();
+        // External cycles have one stable root. Only cut a member of the
+        // actual cycle: a lexically earlier descendant is still a child.
+        let mut cut = HashSet::new();
+        let mut checked = HashSet::new();
+        for start in 0..rows.len() {
+            if checked.contains(rows[start].id.as_str()) {
+                continue;
+            }
+            let mut path: Vec<usize> = Vec::new();
+            let mut current = Some(start);
+            while let Some(index) = current {
+                if let Some(at) = path
+                    .iter()
+                    .position(|previous| rows[*previous].id == rows[index].id)
+                {
+                    if let Some(root) = path[at..].iter().min_by_key(|index| &rows[**index].id) {
+                        cut.insert(rows[*root].id.as_str());
+                    }
+                    break;
+                }
+                if checked.contains(rows[index].id.as_str()) {
+                    break;
+                }
+                path.push(index);
+                current = raw[index];
+            }
+            checked.extend(path.into_iter().map(|index| rows[index].id.as_str()));
+        }
+        raw.into_iter()
+            .enumerate()
+            .map(|(index, parent)| {
+                if cut.contains(rows[index].id.as_str()) {
+                    None
+                } else {
+                    parent
+                }
+            })
+            .collect()
+    }
+
+    fn scope(&self, group: Option<Group>) -> TaskScope {
+        let parents = self.parent_indices();
+        let mut included = HashSet::new();
+        for (index, row) in self.rows().iter().enumerate() {
+            let matches = group.map_or(row.floating, |group| row.group == group && self.shown(row));
+            if !matches {
+                continue;
+            }
+            let mut current = Some(index);
+            while let Some(index) = current {
+                if !included.insert(index) {
+                    break;
+                }
+                current = parents[index];
+            }
+        }
+        let mut children = vec![Vec::new(); self.rows().len()];
+        for (child, parent) in parents.iter().enumerate() {
+            if included.contains(&child)
+                && let Some(parent) = parent
+            {
+                children[*parent].push(child);
+            }
+        }
+        TaskScope {
+            parents,
+            included,
+            children,
+        }
+    }
+
+    fn child_count(&self, index: usize, scope: &TaskScope) -> usize {
+        scope.children[index].len()
+    }
+
+    fn depth(&self, index: usize, scope: &TaskScope) -> usize {
+        let mut depth = 0;
+        let mut current = scope.parents[index];
+        while let Some(parent) = current {
+            depth += 1;
+            current = scope.parents[parent];
+        }
+        depth.min(8)
+    }
+
+    fn task_is_expanded(&self, index: usize, group: Option<Group>) -> bool {
+        let row = &self.rows()[index];
+        self.task_expanded
+            .contains(&(group, row.id.clone(), row.instance_date.clone()))
+    }
+
+    pub fn open_task_tree(&mut self, id: &str) {
+        let row = self
+            .selected_row()
+            .filter(|row| row.id == id)
+            .or_else(|| self.rows().iter().find(|row| row.id == id));
+        if let Some(row) = row {
+            let group = if self.float_open {
+                None
+            } else {
+                self.selected_group()
+            };
+            self.task_expanded
+                .insert((group, row.id.clone(), row.instance_date.clone()));
+        }
+    }
+
+    fn append_tree(
+        &self,
+        index: usize,
+        group: Option<Group>,
+        scope: &TaskScope,
+        items: &mut Vec<Item>,
+        seen: &mut HashSet<usize>,
+    ) {
+        if !seen.insert(index) {
+            return;
+        }
+        items.push(Item::Row(index));
+        if self.task_is_expanded(index, group) {
+            for child in &scope.children[index] {
+                self.append_tree(*child, group, scope, items, seen);
+            }
+        }
+    }
+
+    pub fn main_items(&self) -> Vec<Item> {
         let mut items = Vec::new();
         for group in Group::ALL {
             items.push(Item::Header(group));
             if self.is_expanded(group) {
-                for (index, row) in self.rows().iter().enumerate() {
-                    if row.group == group && self.shown(row) {
-                        items.push(Item::Row(index));
+                let scope = self.scope(Some(group));
+                let mut seen = HashSet::new();
+                for index in 0..self.rows().len() {
+                    if scope.included.contains(&index) && scope.parents[index].is_none() {
+                        self.append_tree(index, Some(group), &scope, &mut items, &mut seen);
                     }
                 }
             }
         }
         items
+    }
+
+    pub fn float_items(&self) -> Vec<Item> {
+        let mut items = Vec::new();
+        let mut seen = HashSet::new();
+        let scope = self.scope(None);
+        for index in 0..self.rows().len() {
+            if scope.included.contains(&index) && scope.parents[index].is_none() {
+                self.append_tree(index, None, &scope, &mut items, &mut seen);
+            }
+        }
+        items
+    }
+
+    pub fn items(&self) -> Vec<Item> {
+        if self.float_open {
+            self.float_items()
+        } else {
+            self.main_items()
+        }
+    }
+
+    pub fn collapse_tasks(&mut self) {
+        self.task_expanded.clear();
+    }
+
+    pub fn toggle_floats(&mut self) {
+        self.float_open = !self.float_open;
+        std::mem::swap(&mut self.cursor, &mut self.saved_cursor);
+        if self.float_open {
+            self.task_expanded.clear();
+        }
+        self.cursor = self.cursor.min(self.items().len().saturating_sub(1));
+    }
+
+    fn fold_task(&mut self, open: bool) -> bool {
+        let items = self.items();
+        let Some(Item::Row(index)) = items.get(self.cursor).copied() else {
+            return false;
+        };
+        let row = self.rows()[index].clone();
+        let group = if self.float_open {
+            None
+        } else {
+            self.selected_group()
+        };
+        let scope = self.scope(group);
+        let expansion = (group, row.id, row.instance_date);
+        if self.child_count(index, &scope) > 0 {
+            if open {
+                if !self.task_expanded.insert(expansion) {
+                    self.cursor = (self.cursor + 1).min(self.items().len().saturating_sub(1));
+                }
+                return true;
+            } else if self.task_expanded.remove(&expansion) {
+                return true;
+            }
+        }
+        if !open
+            && let Some(parent) = scope.parents[index]
+            && let Some(at) = self
+                .items()
+                .iter()
+                .enumerate()
+                .take(self.cursor)
+                .rev()
+                .find_map(|(at, item)| (*item == Item::Row(parent)).then_some(at))
+        {
+            self.cursor = at;
+            return true;
+        }
+        false
     }
 
     pub fn selected_row(&self) -> Option<&Row> {
@@ -102,17 +334,30 @@ impl TodayState {
     /// Today even if a future engine reports them.
     pub fn set_snapshot(&mut self, mut snapshot: DaySnapshot) {
         snapshot.rows.retain(|row| !row.is_habit());
+        let anchor_group = if self.float_open {
+            None
+        } else {
+            self.selected_group()
+        };
         let anchor = self.items().get(self.cursor).map(|item| match item {
             Item::Header(group) => Err(*group),
-            Item::Row(index) => Ok(self.rows()[*index].key()),
+            Item::Row(index) => Ok((anchor_group, self.rows()[*index].key())),
         });
         self.snapshot = Some(snapshot);
         let items = self.items();
+        let mut group = None;
         if let Some(anchor) = anchor
-            && let Some(found) = items.iter().position(|item| match (item, &anchor) {
-                (Item::Header(group), Err(wanted)) => group == wanted,
-                (Item::Row(index), Ok(key)) => self.rows()[*index].key() == *key,
-                _ => false,
+            && let Some(found) = items.iter().position(|item| {
+                if let Item::Header(current) = item {
+                    group = Some(*current);
+                }
+                match (item, &anchor) {
+                    (Item::Header(group), Err(wanted)) => group == wanted,
+                    (Item::Row(index), Ok((wanted_group, key))) => {
+                        group == *wanted_group && self.rows()[*index].key() == *key
+                    }
+                    _ => false,
+                }
             })
         {
             self.cursor = found;
@@ -153,11 +398,14 @@ impl TodayState {
 
     /// The group of the selected header or row.
     fn selected_group(&self) -> Option<Group> {
-        match self.items().get(self.cursor) {
-            Some(Item::Header(group)) => Some(*group),
-            Some(Item::Row(index)) => self.rows().get(*index).map(|row| row.group),
-            None => None,
-        }
+        self.items()
+            .iter()
+            .take(self.cursor + 1)
+            .rev()
+            .find_map(|item| match item {
+                Item::Header(group) => Some(*group),
+                _ => None,
+            })
     }
 }
 
@@ -179,7 +427,7 @@ pub fn fit(text: &str, width: usize) -> String {
     cut
 }
 
-fn row_line(row: &Row, today: NaiveDate, width: usize) -> Line<'static> {
+pub fn row_line(row: &Row, today: NaiveDate, width: usize) -> Line<'static> {
     let short_date = |iso: &str| iso_day_name(iso, today);
     let (mark, mark_style) = if row.completed {
         ("[x]", theme::completed())
@@ -337,14 +585,17 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         );
         return;
     }
-    let items = state.items();
+    let items = state.main_items();
+    let scopes = Group::ALL.map(|group| state.scope(Some(group)));
+    let cursor = if state.float_open {
+        state.saved_cursor
+    } else {
+        state.cursor
+    };
     let offset = if items.len() <= rows {
         0
     } else {
-        state
-            .cursor
-            .saturating_sub(rows / 2)
-            .min(items.len() - rows)
+        cursor.saturating_sub(rows / 2).min(items.len() - rows)
     };
     let lines: Vec<Line> = items
         .iter()
@@ -354,13 +605,23 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         .map(|(position, item)| {
             let mut line = match item {
                 Item::Header(group) => header_line(state, *group),
-                Item::Row(index) => row_line(
-                    &state.rows()[*index],
-                    app.clock.today(),
-                    width.saturating_sub(1),
-                ),
+                Item::Row(index) => {
+                    let group = items[..position].iter().rev().find_map(|item| match item {
+                        Item::Header(group) => Some(*group),
+                        _ => None,
+                    });
+                    let scope = &scopes[slot(group.unwrap_or(Group::Now))];
+                    tree_line(
+                        state,
+                        *index,
+                        group,
+                        scope,
+                        app.clock.today(),
+                        width.saturating_sub(1),
+                    )
+                }
             };
-            if position == state.cursor {
+            if position == cursor {
                 line = line.patch_style(theme::selected());
             }
             line
@@ -389,11 +650,17 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> bool {
         // Left folds the row's group (selection moves to the header); Right
         // unfolds a collapsed header, or steps into an open group's first row.
         KeyCode::Left => {
+            if app.today.fold_task(false) {
+                return true;
+            }
             if let Some(group) = app.today.selected_group() {
                 app.today.set_expanded(group, false);
             }
         }
         KeyCode::Right => {
+            if app.today.fold_task(true) {
+                return true;
+            }
             if let Some(Item::Header(group)) = app.today.items().get(app.today.cursor).copied() {
                 if !app.today.is_expanded(group) {
                     app.today.set_expanded(group, true);
@@ -406,6 +673,17 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> bool {
             }
         }
         KeyCode::Enter => {
+            if let Some(Item::Row(index)) = app.today.items().get(app.today.cursor).copied() {
+                let group = if app.today.float_open {
+                    None
+                } else {
+                    app.today.selected_group()
+                };
+                let open = !app.today.task_is_expanded(index, group);
+                if app.today.fold_task(open) {
+                    return true;
+                }
+            }
             if let Some(group) = app.today.selected_group() {
                 app.today.toggle_group(group);
             }
@@ -418,9 +696,16 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> bool {
             _ => toggle_complete(app),
         },
         KeyCode::Char('a') => crate::create::open_task(app),
+        KeyCode::Char('A') => crate::create::open_subtask(app),
+        KeyCode::Char('+') => crate::create::open_parent(app),
+        KeyCode::Char('f' | 'F') => app.today.toggle_floats(),
         KeyCode::Char('e') => crate::create::open_edit_task(app),
         KeyCode::Char('#') => prompt::open_labels(app),
         KeyCode::Esc => {
+            if app.today.float_open {
+                app.today.toggle_floats();
+                return true;
+            }
             if app.today.filter.take().is_some() {
                 app.today.cursor = 0;
                 app.info("filter cleared");
@@ -475,4 +760,103 @@ pub fn move_task(
         day_name(target, app.clock.today())
     );
     app.write(id, command, &label);
+}
+
+fn tree_line(
+    state: &TodayState,
+    index: usize,
+    group: Option<Group>,
+    scope: &TaskScope,
+    today: NaiveDate,
+    width: usize,
+) -> Line<'static> {
+    let row = &state.rows()[index];
+    let count = state.child_count(index, scope);
+    let marker = if count == 0 {
+        "  "
+    } else if state.task_is_expanded(index, group) {
+        "▾ "
+    } else {
+        "▸ "
+    };
+    let prefix = format!("{}{marker}", "  ".repeat(state.depth(index, scope)));
+    let mut line = row_line(
+        row,
+        today,
+        width.saturating_sub(prefix.chars().count() + if count > 0 { 4 } else { 0 }),
+    );
+    line.spans.insert(0, Span::styled(prefix, theme::accent()));
+    if count > 0 {
+        line.spans
+            .push(Span::styled(format!(" ({count})"), theme::muted()));
+    }
+    line
+}
+
+/// The same lower right fly-in footprint as the editor reading drawer.
+pub fn render_floats(frame: &mut Frame, area: Rect, app: &App) {
+    use ratatui::widgets::{Block, Borders, Clear};
+    let width = area.width.clamp(1, 64);
+    let top = area.height * 3 / 5;
+    let rect = Rect {
+        x: area.right().saturating_sub(width),
+        y: area.y + top,
+        width,
+        height: area.height.saturating_sub(top),
+    };
+    frame.render_widget(Clear, rect);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" Floats · f / Esc close ")
+        .border_style(theme::accent());
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    let items = app.today.float_items();
+    let scope = app.today.scope(None);
+    let body_height = inner.height.saturating_sub(1) as usize;
+    let offset = app
+        .today
+        .cursor
+        .saturating_sub(body_height.saturating_sub(1));
+    let mut lines: Vec<Line> = items
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(body_height)
+        .filter_map(|(at, item)| {
+            let Item::Row(index) = item else {
+                return None;
+            };
+            let line = tree_line(
+                &app.today,
+                *index,
+                None,
+                &scope,
+                app.clock.today(),
+                inner.width.saturating_sub(1) as usize,
+            );
+            Some(if at == app.today.cursor {
+                line.patch_style(theme::selected())
+            } else {
+                line
+            })
+        })
+        .collect();
+    if items.is_empty() {
+        lines.push(Line::styled("No float tasks · a to add", theme::muted()));
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+    if inner.height > 0 {
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                "↔ expand · m move · a add · A subtask",
+                theme::muted(),
+            )),
+            Rect {
+                y: inner.bottom() - 1,
+                height: 1,
+                ..inner
+            },
+        );
+    }
 }

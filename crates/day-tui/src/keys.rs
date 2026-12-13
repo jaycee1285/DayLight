@@ -89,6 +89,12 @@ pub const KEYS: &[Key] = &[
     ),
     k("Tab", "switch Today / Habits", Global, &[KeyCode::Tab]),
     k(
+        "f / F",
+        "open / close float fly-in",
+        Global,
+        &[KeyCode::Char('f'), KeyCode::Char('F')],
+    ),
+    k(
         "u",
         "undo the last change (after an edit: only its last field change; rename and delete cannot be undone)",
         Global,
@@ -126,13 +132,13 @@ pub const KEYS: &[Key] = &[
     ),
     k(
         "enter",
-        "fold or unfold the group (on a header)",
+        "fold or unfold a task or group",
         Today,
         &[KeyCode::Enter],
     ),
     k(
         "left / right",
-        "left folds the group (selects its header); right opens a folded header, or steps into its first row",
+        "fold / unfold subtasks; left on a child selects its parent; otherwise fold / unfold groups",
         Today,
         &[KeyCode::Left, KeyCode::Right],
     ),
@@ -141,6 +147,18 @@ pub const KEYS: &[Key] = &[
         "add a task: opens the New task dialog (starts on the viewed day)",
         Today,
         &[KeyCode::Char('a')],
+    ),
+    k(
+        "A",
+        "add a subtask to the selected task",
+        Today,
+        &[KeyCode::Char('A')],
+    ),
+    k(
+        "+",
+        "assign / change parent (choose, then Enter saves edit)",
+        Today,
+        &[KeyCode::Char('+')],
     ),
     k(
         "e",
@@ -286,10 +304,16 @@ pub const KEYS: &[Key] = &[
         &[KeyCode::Esc],
     ),
     k(
-        "t / m / d",
-        "move to Today / Tomorrow / pick a date",
+        "t / m / d / f / y",
+        "Today / Tomorrow / Date Picker / Float / Yesterday",
         MoveDialog,
-        &[KeyCode::Char('t'), KeyCode::Char('m'), KeyCode::Char('d')],
+        &[
+            KeyCode::Char('t'),
+            KeyCode::Char('m'),
+            KeyCode::Char('d'),
+            KeyCode::Char('f'),
+            KeyCode::Char('y'),
+        ],
     ),
     k(
         "up down + enter",
@@ -305,7 +329,7 @@ pub const KEYS: &[Key] = &[
     ),
     k(
         "left right / tab",
-        "switch between Month and Day",
+        "switch between Month, Day and Year",
         DatePicker,
         &[KeyCode::Left, KeyCode::Right, KeyCode::Tab],
     ),
@@ -317,7 +341,7 @@ pub const KEYS: &[Key] = &[
     ),
     k(
         "0-9",
-        "type the value (month jumps to day); past dates mean next year",
+        "type the value (month jumps to day); explicit year allows past dates",
         DatePicker,
         &[KeyCode::Char('1'), KeyCode::Char('5')],
     ),
@@ -377,8 +401,14 @@ pub const KEYS: &[Key] = &[
         &[KeyCode::Tab, KeyCode::BackTab, KeyCode::Down, KeyCode::Up],
     ),
     k(
+        "+",
+        "Title / Labels: choose a parent; up selects No parent to detach",
+        NewTaskDialog,
+        &[KeyCode::Char('+')],
+    ),
+    k(
         "left right",
-        "When: Today / Tomorrow / Pick date / Someday;  Repeat: None..Yearly",
+        "When: Today / Tomorrow / Date Picker / Float / Yesterday",
         NewTaskDialog,
         &[KeyCode::Left, KeyCode::Right],
     ),
@@ -396,7 +426,7 @@ pub const KEYS: &[Key] = &[
     ),
     k(
         "type / backspace",
-        "edit Title or Labels (tags  +project  @context)",
+        "edit Title or Labels (tags  @context); + at a word boundary chooses a parent",
         NewTaskDialog,
         &[KeyCode::Char('x'), KeyCode::Backspace],
     ),

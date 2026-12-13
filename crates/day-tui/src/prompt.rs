@@ -43,12 +43,14 @@ pub struct NumberPrompt {
 pub enum Field {
     Month,
     Day,
+    Year,
 }
 
-/// The month/day picker: two fields, typed digits or arrows, live preview.
+/// Explicit month/day/year picker, typed digits or arrows, with a live preview.
 #[derive(Clone, Debug)]
 pub struct Picker {
     pub month: u32,
+    pub year: i32,
     pub day: u32,
     pub focus: Field,
     /// Digits typed into the focused field so far (cleared on field change).
@@ -104,25 +106,17 @@ fn month_len(month: u32) -> u32 {
     }
 }
 
-/// The date a month/day means: this year, or next year when it is already past.
-/// The day is clamped to the month's length in the year it lands in.
-pub fn resolve_date(month: u32, day: u32, today: NaiveDate) -> NaiveDate {
-    let mut last = today;
-    for year in [today.year(), today.year() + 1] {
-        let first = NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(today);
-        let length = (1..=31)
-            .rev()
-            .find(|d| NaiveDate::from_ymd_opt(year, month, *d).is_some())
-            .unwrap_or(28);
-        last = first.with_day(day.clamp(1, length)).unwrap_or(first);
-        if last >= today {
-            return last;
-        }
-    }
-    last
-}
-
 impl Picker {
+    /// Explicit year keeps past dates available instead of rolling them forward.
+    pub fn date(&self) -> NaiveDate {
+        let day = (1..=self.day)
+            .rev()
+            .find_map(|d| NaiveDate::from_ymd_opt(self.year, self.month, d));
+        day.unwrap_or_else(|| {
+            NaiveDate::from_ymd_opt(self.year, self.month, 1).expect("valid picker month/year")
+        })
+    }
+
     pub fn new(today: NaiveDate) -> Picker {
         Picker::at(today)
     }
@@ -131,6 +125,7 @@ impl Picker {
     pub fn at(date: NaiveDate) -> Picker {
         Picker {
             month: date.month(),
+            year: date.year(),
             day: date.day(),
             focus: Field::Month,
             typed: String::new(),
@@ -140,7 +135,17 @@ impl Picker {
     pub fn switch(&mut self) {
         self.focus = match self.focus {
             Field::Month => Field::Day,
+            Field::Day => Field::Year,
+            Field::Year => Field::Month,
+        };
+        self.typed.clear();
+    }
+
+    pub fn switch_back(&mut self) {
+        self.focus = match self.focus {
+            Field::Month => Field::Year,
             Field::Day => Field::Month,
+            Field::Year => Field::Day,
         };
         self.typed.clear();
     }
@@ -159,6 +164,7 @@ impl Picker {
         match self.focus {
             Field::Month => self.month = step(self.month, 12),
             Field::Day => self.day = step(self.day, month_len(self.month)),
+            Field::Year => self.year = (self.year + if up { 1 } else { -1 }).clamp(1, 9999),
         }
         self.day = self.day.min(month_len(self.month));
     }
@@ -166,10 +172,21 @@ impl Picker {
     /// Type one digit into the focused field. Month jumps to Day once it cannot
     /// take another digit.
     pub fn digit(&mut self, digit: u32) {
+        if self.focus == Field::Year {
+            if self.typed.len() >= 4 {
+                self.typed.clear();
+            }
+            self.typed.push(char::from_digit(digit, 10).unwrap_or('0'));
+            if let Ok(year) = self.typed.parse::<i32>() {
+                self.year = year.max(1);
+            }
+            return;
+        }
         let (cap, limit) = match self.focus {
             Field::Month => (12, 12),
             // "31" typed into February still reads 31, then clamps to the month.
             Field::Day => (month_len(self.month), 31),
+            Field::Year => unreachable!(),
         };
         let mut text = format!("{}{digit}", self.typed);
         if text.len() > 2 || text.parse::<u32>().is_ok_and(|v| v > limit) {
@@ -181,6 +198,7 @@ impl Picker {
             match self.focus {
                 Field::Month => self.month = value,
                 Field::Day => self.day = value.min(cap),
+                Field::Year => unreachable!(),
             }
         }
         self.day = self.day.min(month_len(self.month));
@@ -201,8 +219,11 @@ pub fn hint(prompt: &Prompt) -> Line<'static> {
             mode: MoveMode::Picker(_),
             ..
         }) => " enter move  esc back  left/right field  up/down change  or type digits",
-        Prompt::Move(_) => " t today  m tomorrow  d pick a date  up/down + enter  esc cancel",
+        Prompt::Move(_) => " t today  m tomorrow  d date  f float  y yesterday  esc cancel",
         Prompt::Labels(_) => " type to filter  up/down choose  enter filter Today  esc cancel",
+        Prompt::NewTask(form) if form.parent_picker.is_some() => {
+            " type to search  up/down choose  enter select parent  esc back"
+        }
         Prompt::NewTask(form) if form.picker.is_some() => {
             " enter use date  esc back  left/right field  up/down change  or type digits"
         }
@@ -264,7 +285,7 @@ pub fn render(frame: &mut Frame, backdrop: Rect, prompt: &Prompt, today: NaiveDa
             format!("Move \"{}\"", crate::today::fit(&mv.title, 44)),
             move_lines(mv, today),
             match mv.mode {
-                MoveMode::Options(_) => 8,
+                MoveMode::Options(_) => 10,
                 MoveMode::Picker(_) => 9,
             },
         ),
@@ -343,7 +364,9 @@ fn move_lines(mv: &MovePrompt, today: NaiveDate) -> Vec<Line<'static>> {
             let options = [
                 format!("t  Today ({})", day_label(today, today)),
                 format!("m  Tomorrow ({})", day_label(tomorrow, today)),
-                "d  Pick a date…".to_owned(),
+                "d  Date Picker…".to_owned(),
+                "f  Float".to_owned(),
+                "y  Yesterday".to_owned(),
             ];
             let mut lines: Vec<Line<'static>> = options
                 .into_iter()
@@ -365,18 +388,20 @@ fn move_lines(mv: &MovePrompt, today: NaiveDate) -> Vec<Line<'static>> {
     }
 }
 
-/// The month/day picker body, shared by the Move and New task dialogs.
-pub fn picker_lines(picker: &Picker, today: NaiveDate, enter: &str) -> Vec<Line<'static>> {
+/// Date picker body, shared by the Move and New task dialogs.
+pub fn picker_lines(picker: &Picker, _today: NaiveDate, enter: &str) -> Vec<Line<'static>> {
     let field = |label: &str, value: u32, on: bool| {
         let style = if on { theme::selected() } else { theme::bold() };
         Span::styled(format!(" {label} {value:02} "), style)
     };
-    let target = resolve_date(picker.month, picker.day, today);
+    let target = picker.date();
     vec![
         Line::from(vec![
             field("Month", picker.month, picker.focus == Field::Month),
             Span::raw("   "),
             field("Day", picker.day, picker.focus == Field::Day),
+            Span::raw("   "),
+            field("Year", picker.year as u32, picker.focus == Field::Year),
         ]),
         Line::from(""),
         Line::styled(
@@ -587,15 +612,33 @@ fn handle_move(app: &mut App, mut mv: MovePrompt, key: KeyEvent) -> bool {
                 app.info("Cancelled, nothing written");
                 return true;
             }
-            KeyCode::Up => *selected = (*selected + 2) % 3,
-            KeyCode::Down => *selected = (*selected + 1) % 3,
+            KeyCode::Up => *selected = (*selected + 4) % 5,
+            KeyCode::Down => *selected = (*selected + 1) % 5,
             KeyCode::Char('t') => target = Some(today),
             KeyCode::Char('m') => target = Some(today + Duration::days(1)),
             KeyCode::Char('d') => mv.mode = MoveMode::Picker(Picker::new(today)),
+            KeyCode::Char('y') => target = Some(today - Duration::days(1)),
+            KeyCode::Char('f') => {
+                app.write(
+                    &mv.id,
+                    json!({"kind":"edit", "floating":true}),
+                    &format!("Floated \"{}\"", mv.title),
+                );
+                return true;
+            }
             KeyCode::Enter => match *selected {
                 0 => target = Some(today),
                 1 => target = Some(today + Duration::days(1)),
-                _ => mv.mode = MoveMode::Picker(Picker::new(today)),
+                2 => mv.mode = MoveMode::Picker(Picker::new(today)),
+                3 => {
+                    app.write(
+                        &mv.id,
+                        json!({"kind":"edit", "floating":true}),
+                        &format!("Floated \"{}\"", mv.title),
+                    );
+                    return true;
+                }
+                _ => target = Some(today - Duration::days(1)),
             },
             _ => {
                 app.prompt = Some(Prompt::Move(mv));
@@ -604,11 +647,12 @@ fn handle_move(app: &mut App, mut mv: MovePrompt, key: KeyEvent) -> bool {
         },
         MoveMode::Picker(picker) => match key.code {
             KeyCode::Esc => mv.mode = MoveMode::Options(2),
-            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => picker.switch(),
+            KeyCode::Right | KeyCode::Tab => picker.switch(),
+            KeyCode::Left | KeyCode::BackTab => picker.switch_back(),
             KeyCode::Up => picker.bump(true),
             KeyCode::Down => picker.bump(false),
             KeyCode::Char(ch) if ch.is_ascii_digit() => picker.digit(ch.to_digit(10).unwrap_or(0)),
-            KeyCode::Enter => target = Some(resolve_date(picker.month, picker.day, today)),
+            KeyCode::Enter => target = Some(picker.date()),
             _ => {
                 app.prompt = Some(Prompt::Move(mv));
                 return false;

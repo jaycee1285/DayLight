@@ -238,6 +238,7 @@ impl App {
 
     pub fn show_day(&mut self, day: NaiveDate) {
         self.today.day = day;
+        self.today.collapse_tasks();
         self.today.cursor = 0;
         if self.client.is_some() {
             self.resnapshot();
@@ -397,9 +398,13 @@ impl App {
             }
             return true;
         }
-        let handled = match self.view {
-            View::Today => today::handle_key(self, key),
-            View::Habits => habits::handle_key(self, key),
+        let handled = if self.today.float_open {
+            today::handle_key(self, key)
+        } else {
+            match self.view {
+                View::Today => today::handle_key(self, key),
+                View::Habits => habits::handle_key(self, key),
+            }
         };
         if handled {
             return true;
@@ -407,6 +412,10 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Tab => {
+                if self.today.float_open {
+                    self.today.toggle_floats();
+                }
+                self.today.collapse_tasks();
                 self.view = match self.view {
                     View::Today => View::Habits,
                     View::Habits => View::Today,
@@ -424,6 +433,7 @@ impl App {
                 }
             }
             KeyCode::Char('u') => self.undo(),
+            KeyCode::Char('f' | 'F') => self.today.toggle_floats(),
             _ => return false,
         }
         true

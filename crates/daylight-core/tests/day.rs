@@ -354,3 +354,23 @@ fn query_projects(document: &Document) -> Vec<String> {
         .remove(0)
         .projects
 }
+
+#[test]
+fn legacy_subtask_links_resolve_to_provider_identity_without_rewriting_source() {
+    let parent = doc("tags: [task]\nscheduled: 2026-11-23");
+    let child = doc("tags: [task]\nstatus: float\nparentId: md-0d27e6c5");
+    let before = child.raw().to_owned();
+    let sources = [
+        Source {
+            id: "provider-parent",
+            filename: "Parent.md",
+            document: &parent,
+        },
+        Source::new("Child.md", &child),
+    ];
+    let snapshot = day::project_day(&sources, date("2026-11-23"));
+    let row = snapshot.rows().find(|row| row.title == "Child").unwrap();
+    assert_eq!(row.parent_id.as_deref(), Some("provider-parent"));
+    assert_eq!(child.raw(), before);
+    assert_eq!(snapshot.rows().count(), 2);
+}

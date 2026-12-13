@@ -410,6 +410,11 @@ impl<S: VaultStorage + Send> Engine<S> {
     ) -> Result<OperationResult, EngineError> {
         let mut state = self.lock()?;
         let record = state.checked_record(id, expected_revision)?;
+        if let Command::Edit(edit) = command
+            && let commands::Change::Set(parent) = &edit.parent_id
+        {
+            state.validate_parent(id, parent)?;
+        }
         let prepared = commands::prepare(&record.document, command, timestamp)
             .map_err(EngineError::Command)?;
         state.commit(record, prepared.document, CommitMode::User(prepared.undo))
@@ -464,6 +469,20 @@ impl<S: VaultStorage + Send> Engine<S> {
             {
                 return Err(EngineError::TitleConflict(record.entry.filename));
             }
+            if let Some(parent) = &draft.parent_id {
+                state.validate_parent(&record.entry.logical_id, parent)?;
+                let existing_parent = fields::text(&record.document, "parentId")
+                    .map_err(|error| EngineError::Command(error.into()))?;
+                if existing_parent
+                    .and_then(|id| state.parent_record(id))
+                    .map(|record| &record.entry.logical_id)
+                    != state
+                        .parent_record(parent)
+                        .map(|record| &record.entry.logical_id)
+                {
+                    return Err(EngineError::TitleConflict(record.entry.filename));
+                }
+            }
             let command = Command::Reuse(Reuse {
                 scheduled: draft.scheduled,
                 due: draft.due,
@@ -482,6 +501,9 @@ impl<S: VaultStorage + Send> Engine<S> {
                 document: Some(result.document),
                 publication_warning: None,
             });
+        }
+        if let Some(parent) = &draft.parent_id {
+            state.validate_parent(&creation.filename, parent)?;
         }
         state.create(creation, key)
     }
@@ -576,6 +598,50 @@ impl<S: VaultStorage + Send> Engine<S> {
             // Publication collision: keep the old file and let refresh reconcile.
             state.records.insert(old_id, record);
             return Ok(created);
+        }
+        // Child links are verified independent commits. Keep the old parent if
+        // any retarget fails: already-retargeted children still point at the new
+        // parent, and untouched children still have the old parent available.
+        let new_id = created
+            .document
+            .as_ref()
+            .expect("created document checked above")
+            .logical_id
+            .clone();
+        let children: Vec<_> = state
+            .records
+            .values()
+            .filter(|child| {
+                fields::text(&child.document, "parentId")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|parent| {
+                        parent == old_id
+                            || parent == record.entry.filename
+                            || parent == day::legacy_task_id(&record.entry.filename)
+                    })
+            })
+            .cloned()
+            .collect();
+        for child in children {
+            // Rename preserves document timestamps, including child metadata.
+            let document = match child.document.patch(
+                &[(
+                    "parentId",
+                    crate::document::Edit::Set(crate::document::Value::String(new_id.clone())),
+                )],
+                None,
+            ) {
+                Ok(document) => document,
+                Err(error) => {
+                    state.records.insert(old_id, record);
+                    return Err(EngineError::Command(error.into()));
+                }
+            };
+            if let Err(error) = state.commit(child, document, CommitMode::User(None)) {
+                state.records.insert(old_id, record);
+                return Err(error);
+            }
         }
         if let Err(error) = storage::commit_delete(
             &mut state.storage,
@@ -842,6 +908,41 @@ impl<S: VaultStorage + Send> State<S> {
         report.total_micros = micros(start);
         self.refresh = Some(report.clone());
         Ok(report)
+    }
+
+    fn parent_record(&self, reference: &str) -> Option<&Record> {
+        self.records.get(reference).or_else(|| {
+            self.records.values().find(|record| {
+                record.entry.filename == reference
+                    || day::legacy_task_id(&record.entry.filename) == reference
+            })
+        })
+    }
+
+    fn validate_parent(&self, child: &str, parent: &str) -> Result<(), EngineError> {
+        let invalid = || EngineError::Command(CommandError::InvalidField("parentId"));
+        let mut next = Some(parent);
+        let mut visited = std::collections::BTreeSet::new();
+        while let Some(reference) = next {
+            let record = self.parent_record(reference).ok_or_else(invalid)?;
+            if record.entry.logical_id == child
+                || record.entry.filename == child
+                || !visited.insert(&record.entry.logical_id)
+            {
+                return Err(invalid());
+            }
+            if record.error.is_some() || self.pending_error(record).is_some() {
+                return Err(EngineError::ReloadRequired(record.entry.logical_id.clone()));
+            }
+            let tags = fields::strings(&record.document, "tags").map_err(|_| invalid())?;
+            if !tags.iter().any(|tag| tag == "task") || tags.iter().any(|tag| tag == "habit") {
+                return Err(invalid());
+            }
+            next = fields::text(&record.document, "parentId")
+                .map_err(|_| invalid())?
+                .filter(|parent| !parent.is_empty());
+        }
+        Ok(())
     }
 
     fn checked_record(&self, id: &str, expected: u64) -> Result<Record, EngineError> {

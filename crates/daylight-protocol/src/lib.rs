@@ -236,7 +236,7 @@ fn run<S: VaultStorage + Send>(engine: &Engine<S>, request: &Value) -> Result<Va
             let days: Vec<Value> = days
                 .iter()
                 .map(|day| {
-                    let entries: Vec<Value> = day.entries.iter().map(|e| json!({"id":e.document_id,"filename":e.filename,"title":e.title,"instance_date":e.instance_date.map(|d| d.to_string()),"reason":format!("{:?}",e.reason),"completed":e.completed,"recurring":e.recurring,"habit":e.habit,"minutes":e.minutes})).collect();
+                    let entries: Vec<Value> = day.entries.iter().map(|e| json!({"id":e.document_id,"parent_id":e.parent_id,"filename":e.filename,"title":e.title,"instance_date":e.instance_date.map(|d| d.to_string()),"reason":format!("{:?}",e.reason),"completed":e.completed,"recurring":e.recurring,"habit":e.habit,"minutes":e.minutes})).collect();
                     json!({"day":day.day.to_string(),"entries":entries})
                 })
                 .collect();
@@ -501,6 +501,11 @@ fn task_edit(value: &Value) -> Result<daylight_core::commands::TaskEdit, Value> 
             .collect()
     };
     Ok(daylight_core::commands::TaskEdit {
+        parent_id: change(value, "parent_id", |item| {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| input_error("parent_id must be text"))
+        })?,
         scheduled: change(value, "scheduled", day)?,
         due: change(value, "due", day)?,
         floating: match value.get("floating") {
@@ -543,6 +548,7 @@ fn priority(value: &Value) -> Result<Option<daylight_core::creation::Priority>, 
 fn task_draft(request: &Value) -> Result<TaskDraft, Value> {
     let labels = parse_capture_labels(optional_text(request, "labels")?.unwrap_or(""));
     Ok(TaskDraft {
+        parent_id: optional_text(request, "parent_id")?.map(str::to_owned),
         scheduled: optional_date(request, "scheduled")?,
         due: optional_date(request, "due")?,
         floating: request["floating"].as_bool().unwrap_or(false),
@@ -657,7 +663,7 @@ fn input_error(message: impl Into<String>) -> Value {
 }
 
 fn row(row: &TaskRow) -> Value {
-    json!({"id":row.id.document_id,"instance_date":row.id.instance_date.map(|day|day.to_string()),"filename":row.filename,"title":row.title,"group":format!("{:?}",row.group),"effective_date":row.effective_date.map(|day|day.to_string()),"due":row.due.map(|day|day.to_string()),"recurrence":row.recurrence,"floating":row.floating,"completion_date":row.completion_date.to_string(),"recurring":row.is_recurring,"moved":row.is_moved,"completed":row.completed_on_day,"minutes":row.minutes_on_day,"tags":row.tags,"contexts":row.contexts,"projects":row.projects})
+    json!({"id":row.id.document_id,"parent_id":row.parent_id,"instance_date":row.id.instance_date.map(|day|day.to_string()),"filename":row.filename,"title":row.title,"group":format!("{:?}",row.group),"effective_date":row.effective_date.map(|day|day.to_string()),"due":row.due.map(|day|day.to_string()),"recurrence":row.recurrence,"floating":row.floating,"completion_date":row.completion_date.to_string(),"recurring":row.is_recurring,"moved":row.is_moved,"completed":row.completed_on_day,"minutes":row.minutes_on_day,"tags":row.tags,"contexts":row.contexts,"projects":row.projects})
 }
 fn info(info: &DocumentInfo) -> Value {
     json!({"id":info.logical_id,"filename":info.filename,"revision":info.revision,"state":format!("{:?}",info.state),"fingerprint":info.fingerprint.to_string(),"undo_id":info.undo_id,"commit_error":info.commit_error.as_ref().map(commit_error)})
@@ -775,6 +781,40 @@ mod capture_tests {
         let response = dispatch(engine, value);
         assert_eq!(response["ok"], true, "{response}");
         response["result"].clone()
+    }
+
+    #[test]
+    fn subtask_capture_and_edits_round_trip_parent_identity() {
+        let engine = Engine::new(MemoryStorage::default());
+        request(
+            &engine,
+            json!({"op":"add_task","title":"Parent","scheduled":TODAY}),
+        );
+        request(
+            &engine,
+            json!({"op":"add_task","title":"Child","parent_id":"Parent.md","floating":true}),
+        );
+        let snapshot = request(&engine, json!({"op":"snapshot","day":TODAY}));
+        let child = snapshot["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "Child.md")
+            .unwrap();
+        assert_eq!(child["parent_id"], "Parent.md");
+        assert_eq!(child["floating"], true);
+        request(
+            &engine,
+            json!({"op":"apply","id":"Child.md","command":{"kind":"edit","parent_id":null}}),
+        );
+        assert!(
+            engine
+                .document("Child.md")
+                .unwrap()
+                .1
+                .value("parentId")
+                .is_none()
+        );
     }
 
     #[test]

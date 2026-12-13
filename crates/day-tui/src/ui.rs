@@ -29,6 +29,19 @@ pub fn draw(frame: &mut Frame, app: &App) {
         status,
     );
     frame.render_widget(Paragraph::new(hint_line(app)), hints);
+    if app.today.float_open {
+        today::render_floats(frame, content, app);
+    } else if content.width > 12 {
+        frame.render_widget(
+            Paragraph::new(Line::styled("f ▸ Floats", theme::accent())),
+            Rect {
+                x: content.right() - 10,
+                y: content.y + content.height * 3 / 5,
+                width: 10,
+                height: 1,
+            },
+        );
+    }
     if let Some(open) = &app.prompt {
         prompt::render(frame, content, open, app.clock.today());
     } else if let Some(scroll) = app.help {
@@ -113,7 +126,7 @@ fn hint_line(app: &App) -> Line<'static> {
             " tab today  a add  e edit  + - = value  space check  y yesterday  s stats  u undo  h help  q quit"
         }
         View::Today => {
-            " a add  e edit  space done  l log  m move  c context  # labels  u undo  h help  q quit"
+            " a add  A subtask  + parent  e edit  space done  l log  m move  f floats  u undo  h help  q quit"
         }
     };
     Line::styled(text, theme::muted())

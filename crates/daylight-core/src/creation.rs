@@ -28,6 +28,8 @@ impl Priority {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TaskDraft {
+    /// Parent task logical document ID (filename on the filesystem).
+    pub parent_id: Option<String>,
     pub scheduled: Option<NaiveDate>,
     pub due: Option<NaiveDate>,
     pub floating: bool,
@@ -96,6 +98,10 @@ pub fn task(
             .map(|rule| rule.next_on_or_after(today).unwrap_or(rule.start()))
     });
     let metadata = TaskEdit {
+        parent_id: draft
+            .parent_id
+            .clone()
+            .map_or(Default::default(), crate::commands::Change::Set),
         scheduled: scheduled.map_or(Default::default(), crate::commands::Change::Set),
         due: draft
             .due
